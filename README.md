@@ -1,1 +1,86 @@
 # Codex-Agent-Relay
+
+English | [简体中文](./README.zh-CN.md)
+
+Give Claude Code (`claude`) and Gemini (`agy`) separate tasks from one Codex chat, then follow their progress and read their handoffs without opening another terminal. Agent Relay is a local MCP server and Codex plugin.
+
+## Quick Demo (2-Step Offline Relay)
+
+The built-in demo (`agent-relay-demo`) uses the deterministic fixture in [`relay/demo_cli.py`](relay/demo_cli.py). First-time setup runs `uv sync --locked` to install locked Python packages (network required unless cached); once synced, demo runs work offline with no model calls, sign-in, or edits to your files.
+
+### 1. Prerequisites
+
+- **Windows** (Windows PowerShell or PowerShell 7)
+- **Codex CLI** (`codex` on `PATH` or from the Codex app)
+- **`uv`** and **Python 3.11+**
+
+### 2. Clone and register the demo server
+
+```powershell
+git clone https://github.com/SJTU-Zhangxiwen/Codex-Agent-Relay.git
+cd Codex-Agent-Relay
+.\Register-Codex.ps1 -Demo
+```
+
+Keep this folder in place—the MCP config points directly to its [`server.py`](server.py). Runtime files and SQLite state default to `%LOCALAPPDATA%\AgentRelay` (override with `-DataDir`).
+
+### 3. Run the 2-step relay in a new Codex chat
+
+Open a **new** Codex chat and paste this prompt (replace the path with the current absolute path of this repository):
+
+> Use `agent-relay-demo` to open a room for `C:\path\to\Codex-Agent-Relay`, dispatch step 1 to `claude` ("Propose a task sorting rule"), dispatch step 2 to `antigravity` with `after` waiting on step 1 ("Review tie-breaking cases"), and keep calling `read_run` until both runs reach `done`.
+
+### 4. Expected step-2 result
+
+[`relay/demo_cli.py`](relay/demo_cli.py) is a Chinese fixture, so step 2's `read_run` excerpt looks like this:
+
+```json
+{
+  "id": "run_<second_id>",
+  "agent": "antigravity",
+  "state": "done",
+  "parents": ["run_<first_id>"],
+  "handoff": {
+    "summary": "已收到上游交接，建议补充同一时间入队的测试样例。",
+    "evidence": ["run_<first_id> · 建议把任务排序与页面展示分开；先约定排序，再讨论界面。"]
+  },
+  "transcript_path": "<DataDir>\\demo\\transcripts\\run_<second_id>.md"
+}
+```
+
+English gloss of the fixture text:
+- `summary`: *"Received the upstream handoff; recommend adding test cases for tasks enqueued at the same timestamp."*
+- `evidence`: *"`run_<first_id>` · Recommend separating task ordering from UI display; agree on ordering first, then discuss the interface."*
+
+It worked once both runs reach `done`, step 2 cites step 1 in `evidence`, and transcripts appear under `<DataDir>\demo\transcripts\`.
+
+## Live Install & Sign-In
+
+1. Sign in locally in your terminal: `claude auth login` (Claude Code) and `agy` (Antigravity / Gemini CLI).
+2. From the repository root, install the Codex plugin (MCP server + bundled skill):
+   ```powershell
+   .\Install-Relay.ps1
+   ```
+   (Or run `.\Register-Codex.ps1` to register only the `agent-relay` MCP server, with optional `-ClaudeBin` / `-AgyBin`.)
+3. Check local readiness without calling models or triggering login:
+   ```powershell
+   & "$env:LOCALAPPDATA\AgentRelay\runtime\Scripts\python.exe" -B server.py --doctor
+   ```
+   `--doctor` prints per-CLI status (`installed`, version, and Claude `auth: "logged_in"`) without a `mode` field. Call `check_agents` in a **new** Codex chat to also confirm `"mode": "live"`. Live mode never falls back to demo fixtures.
+
+## Everyday Usage
+
+- **Parallel & chained runs**: Up to 4 concurrent Antigravity (`agy`) + 1 Claude (`claude`) per ledger; per-turn timeout is unlimited by default. Set `after` only when a step strictly requires a successful upstream receipt.
+- **Transcripts & status**: Every run writes a rebuildable Markdown transcript at `transcript_path` (`<DataDir>\<live|demo>\transcripts\<run_id>.md`); open it in Codex or check compact status.
+- **Tracked feedback & notes**: Queue work-order feedback for the next turn without interrupting a running CLI; room notes inject shared background at run start.
+- **Backend handoff loop**: An Antigravity run can pause in `waiting_backend` so parent Codex handles out-of-scope backend work, verifies it, and resumes the same `run_id` (test offline with `[demo:backend]`).
+- **Clear boundaries**: Direct dispatch is the default (native sidebar tracking is opt-in via [`examples/gemini_liaison.toml`](examples/gemini_liaison.toml)); cancelling stops the CLI process tree without rolling back workspace files.
+
+## Reference, Tests & License
+
+- **MCP tools & CLI flags**: See [`server.py`](server.py) (`--demo`, `--doctor`, `--gemini-workers`, `--timeout`, `--data-dir`).
+- **Offline tests**: Browse [`tests/`](tests/) or run the `unittest` suite after dependencies are synced (no model calls; host-integration tests need the relevant local tools):
+  ```powershell
+  & "$env:LOCALAPPDATA\AgentRelay\runtime\Scripts\python.exe" -B -m unittest discover -s tests -v
+  ```
+- **Issues & License**: Report issues on [GitHub Issues](https://github.com/SJTU-Zhangxiwen/Codex-Agent-Relay/issues) (keep local transcripts and personal paths private). License: [MIT](LICENSE) · [简体中文](./README.zh-CN.md)
