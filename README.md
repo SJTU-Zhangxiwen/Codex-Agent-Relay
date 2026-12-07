@@ -70,7 +70,15 @@ It worked once both runs reach `done`, step 2 cites step 1 in `evidence`, and tr
 
 Relay runs `agy` directly, not the Manager GUI or its interactive shell hook. If your supported network requires an existing HTTP(S) proxy, set `RELAY_AGY_PROXY` in the MCP server environment to its approved URL and restart Relay. It overrides the child’s HTTP(S) proxy variables for live `agy` runs only. Otherwise leave it unset. `unsupported_location` is a service response, not a missing CLI; installing Manager does not change service availability.
 
-## Live Install & Sign-In
+## macOS installation
+
+```sh
+uv run --no-project --python 3.11 python install_relay.py
+```
+
+Requires `uv` and a Codex CLI with `plugin marketplace add` and `plugin add`. Run this from the repository root and keep the checkout in place. The private Python runtime, catalog and ledger default to `~/Library/Application Support/AgentRelay`. In a new Codex chat, call `check_agents`; sign in to the provider CLI separately before a live dispatch. The macOS CI checks installation and MCP startup, not desktop notifications or provider authentication.
+
+## Live Install & Sign-In (Windows)
 
 1. Sign in locally in your terminal: `claude auth login` (Claude Code) and `agy` (Antigravity / Gemini CLI).
 2. From the repository root, install the Codex plugin (MCP server + bundled skill):

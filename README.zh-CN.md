@@ -66,7 +66,15 @@ cd Codex-Agent-Relay
 
 Relay 直接调用 `agy`，不经过 Manager 图形界面或终端的 shell hook。在服务支持地区，如本机网络需要已有的 HTTP(S) 代理，可在 MCP 服务环境中把 `RELAY_AGY_PROXY` 设为获准使用的代理地址，再重启 Relay。仅真实 `agy` 子进程的 HTTP(S) 代理变量会被覆盖；无需代理就不设置。`unsupported_location` 表示服务端拒绝了本次请求，不表示 CLI 没装；安装 Manager 不改变服务可用地区。
 
-## 正式安装与登录
+## macOS 安装
+
+```sh
+uv run --no-project --python 3.11 python install_relay.py
+```
+
+需要 `uv`，以及支持 `plugin marketplace add` 和 `plugin add` 的 Codex CLI。在仓库根目录运行，安装后保留仓库位置。独立 Python 环境、插件目录和工单账本默认放在 `~/Library/Application Support/AgentRelay`。开一个 Codex 聊天调用 `check_agents` 即可检查；实际派单前再登录相应的 CLI。macOS CI 检查安装和 MCP 启动，不验证桌面唤醒或第三方账号登录。
+
+## 正式安装与登录（Windows）
 
 1. 在本地终端完成对应 CLI 登录：`claude auth login`（Claude Code）与 `agy`（Antigravity / Gemini CLI）。
 2. 在仓库根目录安装 Codex 插件（包含 MCP 服务与内置技能）：
