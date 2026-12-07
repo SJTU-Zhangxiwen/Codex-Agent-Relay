@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .artifacts import list_artifacts
 from .tracking import Tracking, SCHEMA as TRACKING_SCHEMA
+from . import wake
 from . import contract
 from .backend import BackendQueue, OPEN, SCHEMA as BACKEND_SCHEMA
 from .contract import InvalidBackendRequest, dump, handoff, text
@@ -42,6 +43,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS feedback_owner ON feedback_routes(feedback_id)
 CREATE INDEX IF NOT EXISTS run_events ON events(run,id);
 CREATE INDEX IF NOT EXISTS queue_idx ON runs(agent,state,created);
 CREATE INDEX IF NOT EXISTS room_runs ON runs(room,created);
+CREATE TABLE IF NOT EXISTS panel_bindings(session TEXT PRIMARY KEY, room TEXT NOT NULL REFERENCES rooms(id));
 CREATE INDEX IF NOT EXISTS room_events ON events(room,id);
 CREATE INDEX IF NOT EXISTS room_notes ON notes(room,id);
 """
@@ -54,7 +56,7 @@ class Store(Tracking, BackendQueue):
         self.path = self.folder / "relay.sqlite3"
         with self.connection() as db:
             db.execute("PRAGMA journal_mode=WAL")
-            db.executescript(SCHEMA + BACKEND_SCHEMA + TRACKING_SCHEMA)
+            db.executescript(SCHEMA + BACKEND_SCHEMA + TRACKING_SCHEMA + wake.SCHEMA)
 
     @contextmanager
     def connection(self, write=False):
@@ -87,13 +89,15 @@ class Store(Tracking, BackendQueue):
     def _event(db, room, run, kind, message):
         db.execute("INSERT INTO events(room,run,kind,message,at) VALUES(?,?,?,?,?)", (room, run, kind, message, time.time()))
 
-    def room(self, workspace, goal, brief=""):
+    def room(self, workspace, goal, brief="", *, panel_session=None):
         wd = Path(workspace).expanduser()
         if not wd.is_absolute() or not wd.is_dir():
             raise ValueError("workspace 必须是本机已存在的绝对目录")
         rid = "room_" + uuid.uuid4().hex[:12]
         with self.connection(True) as db:
             db.execute("INSERT INTO rooms VALUES(?,?,?,?,?)", (rid, text(goal,"goal"), str(wd.resolve()), brief, time.time()))
+            if panel_session:
+                db.execute("INSERT INTO panel_bindings VALUES (?,?) ON CONFLICT(session) DO UPDATE SET room=excluded.room", (panel_session, rid))
             self._event(db, rid, None, "room", "Codex 建立了任务室")
             return self._one(db, "rooms", rid)
 
@@ -101,7 +105,7 @@ class Store(Tracking, BackendQueue):
         with self.connection() as db:
             return [dict(r) for r in db.execute("SELECT * FROM rooms ORDER BY created DESC")]
 
-    def dispatch(self, room, agent, task, after=(), refs=(), assignment=None, *, model=None, effort=None, feedback_ids=(), timeout_seconds=None):
+    def dispatch(self, room, agent, task, after=(), refs=(), assignment=None, *, model=None, effort=None, feedback_ids=(), timeout_seconds=None, wake_thread=None):
         if timeout_seconds is not None and (type(timeout_seconds) is not int or timeout_seconds < 0):
             raise ValueError("timeout_seconds 必须是非负整数；0 表示不限时")
         if agent not in AGENTS:
@@ -115,6 +119,8 @@ class Store(Tracking, BackendQueue):
                     raise ValueError("只能引用同一任务室里的运行")
             db.execute("INSERT INTO runs(id,room,agent,task,parents,refs,state,created) VALUES(?,?,?,?,?,?,?,?)", (key, room, agent, text(task,"task"), dump(parents), dump(list(refs)), "queued", time.time()))
             db.execute("INSERT INTO run_models(run_id,requested,effort) VALUES(?,?,?)",(key, text(model,"model") if model is not None else None,effort))
+            if wake_thread:
+                db.execute("INSERT INTO wake_targets VALUES (?,?)",(key,wake_thread))
             if timeout_seconds is not None:
                 db.execute("INSERT INTO run_deadlines VALUES(?,?)",(key,timeout_seconds))
             if fields := contract.assignment(assignment):

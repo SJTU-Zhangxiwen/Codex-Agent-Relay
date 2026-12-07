@@ -40,7 +40,7 @@ def offline_cli(agent):
     print(json.dumps(result), flush=True)
 
 
-def serve(root, host):
+def serve(root, host, *limits):
     """Same entry points as the MCP host, without the transport or real model binaries."""
     root = Path(root)
     real_lock = scheduler.lane_lock
@@ -57,7 +57,7 @@ def serve(root, host):
         return [sys.executable, "-B", str(HERE), "--cli", agent]
 
     with patch.object(scheduler, "lane_lock", observed_lock), patch("relay.cli.executable", executable):
-        runner = scheduler.Scheduler(Store(root / "ledger"), timeout=90)
+        runner = scheduler.Scheduler(Store(root / "ledger"), timeout=90, **dict(zip(("gemini_workers", "claude_workers"), map(int, limits))))
         try:
             runner.start()
             sys.stdin.buffer.read()  # Parent closes its pipe, including on assertion failure.
@@ -75,10 +75,10 @@ class ParallelScheduling(unittest.TestCase):
         self.jobs = {}
         self.hosts = []
 
-    def host(self, name):
+    def host(self, name, *limits):
         for verdict in ("held", "busy"):
             (self.root / name / verdict).mkdir(parents=True)
-        proc = subprocess.Popen([sys.executable, "-B", str(HERE), "--host", str(self.root), name],
+        proc = subprocess.Popen([sys.executable, "-B", str(HERE), "--host", str(self.root), name, *map(str, limits)],
                                 stdin=subprocess.PIPE)
         self.hosts.append(proc)
 
@@ -131,7 +131,7 @@ class ParallelScheduling(unittest.TestCase):
         for k in keys:
             (self.root / ("release-" + k)).touch()
 
-    def verify_receipts(self):
+    def verify_receipts(self, capped=True):
         self.release(*self.jobs)
         self.until("final receipts", lambda rows: all(rows[k]["state"] == "done" for k in self.jobs))
         events = self.store.board(self.room)["events"]
@@ -144,7 +144,8 @@ class ParallelScheduling(unittest.TestCase):
             agent = self.jobs[k][0]
             if e["kind"] == "running":
                 active[agent].add(k)
-                self.assertLessEqual(len(active[agent]), 4 if agent == GEMINI else 1,
+                if capped:
+                    self.assertLessEqual(len(active[agent]), 4 if agent == GEMINI else 1,
                                      f"overlapping {agent} claims: {active[agent]}")
             else:
                 active[agent].remove(k)
@@ -160,10 +161,18 @@ class ParallelScheduling(unittest.TestCase):
                 self.assertEqual([e["message"] for e in own if e["kind"] == "model"],
                                  [f"{agent}/{k}/{task}"])
 
+    def test_default_starts_six_gemini_and_two_claude_before_any_release(self):
+        jobs = [self.submit(GEMINI, f"gemini-{i}") for i in range(6)]
+        jobs.extend(self.submit("claude", f"claude-{i}") for i in range(2))
+        self.host("A")
+        self.entered(*jobs)
+        self.contend()
+        self.verify_receipts(capped=False)
+
     def test_four_gemini_then_fifth_takes_only_released_slot(self):
         first = [self.submit(GEMINI, f"gemini-{i}") for i in range(1, 5)]
         fifth = self.submit(GEMINI, "gemini-5")
-        self.host("A")
+        self.host("A", 4, 1)
         self.entered(*first)
         claude = self.submit("claude", "claude-at-capacity")
         self.entered(claude)  # Four held Gemini calls did not starve Claude.
@@ -178,7 +187,7 @@ class ParallelScheduling(unittest.TestCase):
     def test_claude_is_single_lane_across_hosts_and_independent_of_gemini(self):
         gemini = self.submit(GEMINI, "held-gemini")
         one = self.submit("claude", "claude-1")
-        self.host("A")
+        self.host("A", 4, 1)
         self.entered(gemini, one)
         two = self.submit("claude", "claude-2")
         self.contend()

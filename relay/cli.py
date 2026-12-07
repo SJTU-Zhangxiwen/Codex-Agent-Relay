@@ -86,8 +86,24 @@ def invocation(agent, packet, demo=False):
     return cmd + ["--input-format", "stream-json", "--output-format", "stream-json"], (dump({"event":"user", "message":{"content":prompt}}) + "\n").encode("utf-8")
 
 
+def child_env(agent, *, demo=False):
+    # Launch agy directly (stream-json needs intact pipes), not via a shell hook.
+    proxy = os.environ.get("RELAY_AGY_PROXY") if agent == "antigravity" and not demo else None
+    if not proxy:
+        return None  # Preserve normal environment inheritance.
+    env = os.environ.copy()
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        env[name] = proxy
+    env["NODE_USE_ENV_PROXY"] = "1"
+    bypass = env.get("no_proxy", env.get("NO_PROXY", "localhost,127.0.0.1,::1,127.0.0.0/8,10.0.0.0/8,192.168.0.0/16,172.16.0.0/12,*.local"))
+    env["NO_PROXY"] = env["no_proxy"] = bypass
+    return env
+
+
 def diagnostic(agent, message, fallback="cli_error"):
     message = str(message or "").strip()
+    if agent == "antigravity" and "user location is not supported for the api use" in message.lower():
+        return RunError("unsupported_location", "Antigravity 服务拒绝了本次请求：User location is not supported for the API use。请核对服务可用地区及实际网络出口。")
     if re.search(r'not logged in|please (?:run .?/?login|log in|sign in)|not authenticated|authentication (?:is )?required|unauthenticated|invalid api key|missing credentials|401\b|未登录', message, re.I):
         return RunError("needs_login", LOGIN[agent])
     # Keep useful CLI errors, not auth URLs, bearer tokens or full terminal dumps.
@@ -191,7 +207,7 @@ async def invoke(run, activity, stop_reason, *, demo=False, timeout=0, publish=N
     cmd, payload = invocation(agent, packet, demo)
     options = {"creationflags":subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session":True}
     pipe = asyncio.subprocess.PIPE
-    proc = await asyncio.create_subprocess_exec(*cmd, cwd=packet["workspace"], stdin=pipe, stdout=pipe, stderr=pipe, limit=16*1024*1024, **options)
+    proc = await asyncio.create_subprocess_exec(*cmd, cwd=packet["workspace"], env=child_env(agent, demo=demo), stdin=pipe, stdout=pipe, stderr=pipe, limit=16*1024*1024, **options)
     job, tasks = None, []
     events, tail, other = Events(agent, activity, publish), bytearray(), ""
 

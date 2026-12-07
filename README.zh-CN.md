@@ -4,6 +4,18 @@
 
 在一个 Codex 聊天里给 Claude Code（`claude`）和 Gemini（`agy`）分派任务，直接看进度、收回执，不用来回切终端。Agent Relay 是运行在本机的 MCP 服务和 Codex 插件。
 
+## 在当前任务右侧看进展
+
+重新连接 MCP 后，在当前聊天的右侧内容面板打开「代理进展」。创建房间时会绑定到该聊天；要查看已有工单，可让 Codex 调用 `open_progress_panel(room_id)` 选择所属房间。面板可见时约每两秒读取本机账本，无需打开浏览器、启动网页服务或派模型刷新。同一项目的不同聊天独立显示。这是任务侧栏标签，不是内置子智能体列表。
+
+## 可选：让 Relay 在需要接手时叫回原聊天（实验性）
+
+派单时传 `dispatch(..., wake_on_attention=true)` 只绑定当前聊天，**前台不会收到额外消息**。准备结束这一轮时，最后调用 `park_run(run_id)`：返回 `ready` 就当场读结果；返回 `parked` 就结束这一轮，不轮询。下一次交卷、失败、阻塞、中断或请求后端支援时，Relay 才尝试叫回该聊天一次。普通进展仍看右侧面板。
+
+同一聊天的多单共用一次提醒：原聊天主动读已绑定的单也算接管；根据 `also_check` 检查其他单，需要继续等的重新交棒。提前回来可用 `park_run(run_id, parked=false)` 接管；已经开始投递的消息不能撤回。后端工作交回、原单重新排队后，要再次休息就重新交棒。收到回调后，用 `read_run(run_id, compact=true, wake_event=N)` 确认收信，再独立验收。入队不等于桌面已醒；若没有自动续跑，直接在原聊天查原单即可，不用重派。此功能仅用于真实聊天，非 demo。
+
+已在 Windows 版 Codex 桌面端实测：父聊天结束本轮后，真实 Gemini 工单完成，原聊天自动开始下一轮并确认收到对应事件。期间没有轮询，也不需要用户再发消息。
+
 ## 快速体验（离线两棒 Demo）
 
 内置演示模式（`agent-relay-demo`）运行 [`relay/demo_cli.py`](relay/demo_cli.py) 中的确定性模拟脚本。首次注册会通过 `uv sync --locked` 安装锁定 Python 依赖（未缓存时需联网）；依赖同步完成后，Demo 运行本身完全离线，不调用模型、无需登录，也不会读写项目文件。
@@ -50,6 +62,10 @@ cd Codex-Agent-Relay
 
 两棒均变为 `done`、第二棒 `evidence` 引用了第一棒 ID 与摘要、且 `<DataDir>\demo\transcripts\` 下生成实录文件，即说明跑通。
 
+### Antigravity Manager 与 CLI
+
+Relay 直接调用 `agy`，不经过 Manager 图形界面或终端的 shell hook。在服务支持地区，如本机网络需要已有的 HTTP(S) 代理，可在 MCP 服务环境中把 `RELAY_AGY_PROXY` 设为获准使用的代理地址，再重启 Relay。仅真实 `agy` 子进程的 HTTP(S) 代理变量会被覆盖；无需代理就不设置。`unsupported_location` 表示服务端拒绝了本次请求，不表示 CLI 没装；安装 Manager 不改变服务可用地区。
+
 ## 正式安装与登录
 
 1. 在本地终端完成对应 CLI 登录：`claude auth login`（Claude Code）与 `agy`（Antigravity / Gemini CLI）。
@@ -66,7 +82,7 @@ cd Codex-Agent-Relay
 
 ## 常见运行场景
 
-- **并行派单与串联**：同一账本支持最多 4 个 Antigravity（`agy`）+ 1 个 Claude（`claude`）并发，每轮默认不限时；仅在强依赖上游成功回执时使用 `after`。
+- **并行派单与串联**：Relay 默认不限制 Antigravity（`agy`）和 Claude（`claude`）的并发数量，每轮默认不限时；仅在强依赖上游成功回执时使用 `after`。
 - **本地实录与状态查询**：每张工单都在 `transcript_path`（`<DataDir>\<live|demo>\transcripts\<run_id>.md`）生成可重建的 Markdown 实录，可在 Codex 中直接打开，也可用精简模式跟进状态。
 - **定向反馈与任务室留言**：可为工单下一轮排队追加定向反馈（不强行打断在途进程），任务室留言会在启动时注入共同背景。
 - **后端协作挂起与续跑**：Antigravity 遇到范围外后端依赖时会暂停在 `waiting_backend`，由父 Codex 完成并独立验收后继续原 `run_id`（Demo 中可用 `[demo:backend]` 离线体验）。
@@ -74,7 +90,7 @@ cd Codex-Agent-Relay
 
 ## 参考、测试与许可
 
-- **全部 MCP 工具与启动参数**：参见 [`server.py`](server.py)（`--demo`、`--doctor`、`--gemini-workers`、`--timeout`、`--data-dir`）。
+- **全部 MCP 工具与启动参数**：参见 [`server.py`](server.py)（`--demo`、`--doctor`、`--gemini-workers`、`--claude-workers`、`--timeout`、`--data-dir`）。两个 workers 参数可分别指定并发上限，`0` 表示不限。
 - **离线单元测试**：详见 [`tests/`](tests/)，不调用模型；宿主集成测试需要对应的本机工具：
   ```powershell
   & "$env:LOCALAPPDATA\AgentRelay\runtime\Scripts\python.exe" -B -m unittest discover -s tests -v

@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from relay.store import Store, handoff
-from relay.cli import Events, RunError, diagnostic, executable, invocation, invoke
+from relay.cli import child_env, Events, RunError, diagnostic, executable, invocation, invoke
 from relay.scheduler import lane_lock
 
 
@@ -21,6 +21,21 @@ class Workspace(unittest.TestCase):
         self.w = tmp.name
         self.s = Store(Path(self.w)/"data")
         self.room = self.s.room(self.w,"共同目标","使用中文")['id']
+
+    def test_agy_manager_network_settings_are_child_only(self):
+        with patch.dict(os.environ, {"HTTP_PROXY": "http://existing", "NO_PROXY": "localhost"}, clear=True):
+            self.assertIsNone(child_env('antigravity'))
+            os.environ['RELAY_AGY_PROXY'] = 'http://approved-proxy'
+            env = child_env('antigravity')
+            for key in ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy'):
+                self.assertEqual(env[key], 'http://approved-proxy')
+            self.assertEqual(env['NO_PROXY'], 'localhost')
+            self.assertEqual(env['NODE_USE_ENV_PROXY'], '1')
+            self.assertEqual(os.environ['HTTP_PROXY'], 'http://existing')
+            self.assertIsNone(child_env('claude'))
+            self.assertIsNone(child_env('antigravity', demo=True))
+        self.assertEqual(diagnostic('antigravity', 'FAILED_PRECONDITION (code 400): User location is not supported for the API use.').code, 'unsupported_location')
+        self.assertEqual(diagnostic('antigravity', 'FAILED_PRECONDITION (code 400): another reason').code, 'cli_error')
 
     def test_context_is_frozen_at_claim_and_does_not_leak_between_agents(self):
         a = self.s.dispatch(self.room,"claude","先分析")['id']

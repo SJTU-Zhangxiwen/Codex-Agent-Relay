@@ -9,11 +9,13 @@ import time
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
+from mcp.server.fastmcp import Context
+from relay import panel, wake
 from pydantic import BaseModel, Field
 
 from relay.artifacts import record_artifact as register_artifact
 from relay.cli import doctor
-from relay.scheduler import MAX_GEMINI_WORKERS, Scheduler
+from relay.scheduler import Scheduler
 from relay.store import AGENTS, TERMINAL, Store
 
 
@@ -47,7 +49,9 @@ def make_mcp(store, demo=False):
         "Wait for the child, independently verify the delivered files/behavior, then complete_backend with the receipt and your verification. "
         "Keep reading the original run_id until final handoff; a different CLI process resumes from the recorded checkpoint. "
         "If no host child tool is available, report pending instead of claiming a child ran. For cancelled requests also stop any bound native child. "
-        "Dispatch directly by default. Open transcript_path in the native Codex file pane. Use read_run(compact=true) to follow a run. Bind a real native liaison only if the user explicitly wants a sidebar entry. Demo mode uses fixtures, not models."))
+        "Dispatch directly by default. Open transcript_path in the native Codex file pane. Use read_run(compact=true) to follow a run. For live progress open the thread panel with open_progress_panel(room_id). Bind a real native liaison only if the user explicitly wants the built-in subagent list. Demo mode uses fixtures, not models."))
+
+    panel.register(mcp, store)
 
     @mcp.tool()
     def check_agents() -> dict[str, Any]:
@@ -55,9 +59,9 @@ def make_mcp(store, demo=False):
         return {"mode":"demo" if demo else "live", **{a:doctor(a) for a in AGENTS}}
 
     @mcp.tool()
-    def open_room(workspace: str, goal: str, brief: str = "") -> dict[str, Any]:
+    def open_room(ctx: Context, workspace: str, goal: str, brief: str = "") -> dict[str, Any]:
         """Open a task room. workspace is the absolute project directory used as cwd for both CLIs. brief is shared background."""
-        return store.room(workspace, goal, brief)
+        return store.room(workspace, goal, brief, panel_session=panel.session_key(ctx))
 
     @mcp.tool()
     def list_rooms() -> dict[str, Any]:
@@ -65,9 +69,20 @@ def make_mcp(store, demo=False):
         return {"rooms":store.rooms()}
 
     @mcp.tool()
-    def dispatch(room_id: str, agent: Literal["claude", "antigravity"], task: str, after: list[str] | None = None, refs: list[str] | None = None, assignment: Assignment | None = None, model: str | None = None, effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None, feedback_ids: list[str] | None = None, timeout_seconds: Annotated[int, Field(ge=0, strict=True)] | None = None) -> dict[str, Any]:
-        """Return a run ID immediately. after lists same-room parent run IDs: require their successful receipts, then inject those receipts. For a verified file use refs + version/checks without after. feedback_ids forwards feedback to this run atomically at creation. Independent work orders can overlap, up to four Antigravity CLI runs plus one Claude per ledger. refs are project path hints. timeout_seconds overrides the service per CLI turn: 0 = unlimited; omitted = service default (normally unlimited). Optional model and effort are passed to the CLI. Returns absolute transcript_path; open it in Codex. The native liaison is opt-in."""
-        return store.dispatch(room_id, agent, task, after or (), refs or (), assignment.model_dump() if assignment else None, model=model, effort=effort, feedback_ids=feedback_ids or (), timeout_seconds=timeout_seconds)
+    def dispatch(ctx: Context, room_id: str, agent: Literal["claude", "antigravity"], task: str, after: list[str] | None = None, refs: list[str] | None = None, assignment: Assignment | None = None, model: str | None = None, effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None, feedback_ids: list[str] | None = None, timeout_seconds: Annotated[int, Field(ge=0, strict=True)] | None = None, wake_on_attention: bool = False) -> dict[str, Any]:
+        """Return a run ID immediately. after lists same-room parent run IDs: require their successful receipts, then inject those receipts. For a verified file use refs + version/checks without after. feedback_ids forwards feedback to this run atomically at creation. Independent work orders can overlap, with no Relay concurrency cap by default for either CLI. refs are project path hints. timeout_seconds overrides the service per CLI turn: 0 = unlimited; omitted = service default (normally unlimited). Optional model and effort are passed to the CLI. Returns absolute transcript_path; open it in Codex. Set wake_on_attention=true to bind this chat for an optional callback. No message is sent until park_run hands off waiting. The native liaison is opt-in."""
+        thread = wake.origin(ctx) if wake_on_attention else None
+        if wake_on_attention and (demo or not thread or not wake.cli_path()):
+            raise ValueError("主动唤醒需要真实聊天 threadId 和可执行 Codex CLI，demo 不发消息。未派单。")
+        result = store.dispatch(room_id, agent, task, after or (), refs or (), assignment.model_dump() if assignment else None, model=model, effort=effort, feedback_ids=feedback_ids or (), timeout_seconds=timeout_seconds, wake_thread=thread)
+        return {**result, **({"wake": {"status":"foreground", "parked":False}} if thread else {})}
+
+    @mcp.tool()
+    def park_run(ctx: Context, run_id: str, parked: bool = True) -> dict[str, Any]:
+        """Call as the last step before ending the turn when waiting on this bound run. 'ready': read now, no new wake needed. 'parked': end the turn; one attention event can queue a short callback. Pass parked=false when resuming foreground work. Already sent messages cannot be recalled. After backend handoff, park again only if yielding."""
+        if parked and not wake.cli_path():
+            raise ValueError("当前无可用的 Codex CLI；本轮不要交棒，请在前台查原工单。")
+        return wake.park(store, run_id, wake.origin(ctx), parked)
 
     @mcp.tool()
     def backend_requests(room_id: str, include_closed: bool = False) -> dict[str, Any]:
@@ -120,14 +135,20 @@ def make_mcp(store, demo=False):
         return store.board(room_id)
 
     @mcp.tool()
-    async def read_run(run_id: str, wait_seconds: float = 0, include_packet: bool = False, include_answer: bool = False, compact: bool = False) -> dict[str, Any]:
-        """Read state/result. Wait up to 25 seconds, returning early at waiting_backend for the parent to act. compact=true returns a small status with the model and transcript_path; include_packet or include_answer explicitly overrides compact."""
+    async def read_run(ctx: Context, run_id: str, wait_seconds: float = 0, include_packet: bool = False, include_answer: bool = False, compact: bool = False, wake_event: int | None = None) -> dict[str, Any]:
+        """Read state/result. Wait up to 25 seconds, returning early at waiting_backend for the parent to act. Pass wake_event only when handling the corresponding callback in the origin chat. Reading a bound run in its origin chat takes back foreground responsibility; check also_check and re-park unfinished runs before yielding again. compact=true returns a small status with the model and transcript_path; include_packet or include_answer explicitly overrides compact."""
+        thread = wake.origin(ctx)
+        siblings = (wake.ack(store, run_id, wake_event, thread) if wake_event is not None
+                    else [key for key in wake.foreground(store, run_id, thread) if key != run_id])
+        extra = {"also_check": siblings} if siblings else {}
         end = time.monotonic() + min(25, max(0, wait_seconds))
         while store.state(run_id) not in TERMINAL | {'waiting_backend'} and time.monotonic() < end:
             await asyncio.sleep(min(.25,max(0,end-time.monotonic())))
         store.ensure_transcript(run_id)
-        if compact and not (include_packet or include_answer): return store.compact(run_id)
+        if compact and not (include_packet or include_answer): return {**store.compact(run_id), **wake.info(store,run_id), **extra}
         r = store.get(run_id, with_packets=include_packet, with_answers=include_answer)
+        r.update(wake.info(store,run_id))
+        r.update(extra)
         if not include_packet: r.pop("packet")
         if not include_answer: r.pop("answer")
         return r
@@ -151,16 +172,17 @@ def main():
     arg.add_argument("--data-dir", type=Path, default=default)
     arg.add_argument("--demo", action="store_true", help="simulate both CLIs, with isolated state")
     arg.add_argument("--doctor", action="store_true", help="print a local readiness report and exit")
-    arg.add_argument("--gemini-workers", type=int, choices=range(1, MAX_GEMINI_WORKERS + 1), default=MAX_GEMINI_WORKERS,
-                     help="concurrent Antigravity CLI runs in this ledger (default: 4)")
+    for flag in ("--gemini-workers", "--claude-workers"):
+        arg.add_argument(flag, type=int, default=0, help="optional provider concurrency cap (0 = unlimited, the default)")
     arg.add_argument("--timeout", type=int, default=0, help="default CLI turn deadline in seconds (0 = unlimited, the default)")
     args = arg.parse_args()
     if args.doctor:
         print(json.dumps({a:doctor(a) for a in AGENTS}, ensure_ascii=True, indent=2))
         return
     if args.timeout < 0: arg.error("--timeout must be nonnegative")
+    if min(args.gemini_workers, args.claude_workers) < 0: arg.error("worker counts must be nonnegative")
     store = Store(args.data_dir / ("demo" if args.demo else "live"))
-    scheduler = Scheduler(store, demo=args.demo, timeout=args.timeout, gemini_workers=args.gemini_workers)
+    scheduler = Scheduler(store, demo=args.demo, timeout=args.timeout, gemini_workers=args.gemini_workers, claude_workers=args.claude_workers)
     try:
         mcp = make_mcp(store, args.demo)
         scheduler.start()

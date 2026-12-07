@@ -78,7 +78,7 @@ class LiaisonPackaging(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory(prefix='relay packaging ')
         self.addCleanup(scratch.cleanup)
-        root = Path(scratch.name)
+        root = Path(scratch.name).resolve()  # Normalize Windows 8.3 TEMP aliases like the installer.
         self.work = root / 'workspace'
         self.home = root / 'profile'
         self.work.mkdir()

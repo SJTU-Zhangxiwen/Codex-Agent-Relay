@@ -4,6 +4,18 @@ English | [简体中文](./README.zh-CN.md)
 
 Give Claude Code (`claude`) and Gemini (`agy`) separate tasks from one Codex chat, then follow their progress and read their handoffs without opening another terminal. Agent Relay is a local MCP server and Codex plugin.
 
+## Live progress in the current chat
+
+After reconnecting the MCP server, open **代理进展** in the chat’s right-side content tabs. Each chat shows its selected Relay room (opening a new room selects it). To select an existing room, ask Codex to call `open_progress_panel(room_id)`. While visible, the panel reads the local ledger every two seconds; no web server, external browser, model turn or liaison is needed to refresh. This is a thread tab, not an entry in the built-in Subagents list.
+
+## Optional: hand waiting back to Relay (experimental)
+
+`dispatch(..., wake_on_attention=true)` binds the originating chat; it does **not** send a foreground notification. As the last step before yielding, call `park_run(run_id)`. On `ready`, read the result now. On `parked`, end the turn without polling. The next completion, failure, block, interruption or backend request consumes the handoff and attempts one callback. Ordinary progress stays in the side panel.
+
+One callback covers concurrent parked runs in the same chat. Reading a bound run from its origin chat also takes back responsibility: inspect `also_check`, then re-park any unfinished runs before yielding. To take over early, call `park_run(run_id, parked=false)`; delivery already in flight cannot be recalled. Park again after returning backend work if you want another callback. In the originating chat, `read_run(run_id, compact=true, wake_event=N)` acknowledges receipt, not acceptance of the work. Queued does not mean the desktop woke up. If it does not resume, read the same run manually rather than dispatching again. Live chat only; not available in demo mode.
+
+Verified in a live Windows Codex Desktop chat: after the parent ended its turn, a real Gemini run completed and the original chat resumed and acknowledged the event without polling or another user message.
+
 ## Quick Demo (2-Step Offline Relay)
 
 The built-in demo (`agent-relay-demo`) uses the deterministic fixture in [`relay/demo_cli.py`](relay/demo_cli.py). First-time setup runs `uv sync --locked` to install locked Python packages (network required unless cached); once synced, demo runs work offline with no model calls, sign-in, or edits to your files.
@@ -54,6 +66,10 @@ English gloss of the fixture text:
 
 It worked once both runs reach `done`, step 2 cites step 1 in `evidence`, and transcripts appear under `<DataDir>\demo\transcripts\`.
 
+### Antigravity Manager and the CLI
+
+Relay runs `agy` directly, not the Manager GUI or its interactive shell hook. If your supported network requires an existing HTTP(S) proxy, set `RELAY_AGY_PROXY` in the MCP server environment to its approved URL and restart Relay. It overrides the child’s HTTP(S) proxy variables for live `agy` runs only. Otherwise leave it unset. `unsupported_location` is a service response, not a missing CLI; installing Manager does not change service availability.
+
 ## Live Install & Sign-In
 
 1. Sign in locally in your terminal: `claude auth login` (Claude Code) and `agy` (Antigravity / Gemini CLI).
@@ -70,7 +86,7 @@ It worked once both runs reach `done`, step 2 cites step 1 in `evidence`, and tr
 
 ## Everyday Usage
 
-- **Parallel & chained runs**: Up to 4 concurrent Antigravity (`agy`) + 1 Claude (`claude`) per ledger; per-turn timeout is unlimited by default. Set `after` only when a step strictly requires a successful upstream receipt.
+- **Parallel & chained runs**: Relay sets no concurrency cap by default for either Antigravity (`agy`) or Claude (`claude`); per-turn timeout is unlimited by default. Set `after` only when a step strictly requires a successful upstream receipt.
 - **Transcripts & status**: Every run writes a rebuildable Markdown transcript at `transcript_path` (`<DataDir>\<live|demo>\transcripts\<run_id>.md`); open it in Codex or check compact status.
 - **Tracked feedback & notes**: Queue work-order feedback for the next turn without interrupting a running CLI; room notes inject shared background at run start.
 - **Backend handoff loop**: An Antigravity run can pause in `waiting_backend` so parent Codex handles out-of-scope backend work, verifies it, and resumes the same `run_id` (test offline with `[demo:backend]`).
@@ -78,7 +94,7 @@ It worked once both runs reach `done`, step 2 cites step 1 in `evidence`, and tr
 
 ## Reference, Tests & License
 
-- **MCP tools & CLI flags**: See [`server.py`](server.py) (`--demo`, `--doctor`, `--gemini-workers`, `--timeout`, `--data-dir`).
+- **MCP tools & CLI flags**: See [`server.py`](server.py) (`--demo`, `--doctor`, `--gemini-workers`, `--claude-workers`, `--timeout`, `--data-dir`). Worker counts are optional per-provider caps; `0` means unlimited.
 - **Offline tests**: Browse [`tests/`](tests/) or run the `unittest` suite after dependencies are synced (no model calls; host-integration tests need the relevant local tools):
   ```powershell
   & "$env:LOCALAPPDATA\AgentRelay\runtime\Scripts\python.exe" -B -m unittest discover -s tests -v

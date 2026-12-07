@@ -17,8 +17,8 @@ TERMINAL = {'done', 'failed', 'blocked', 'cancelled', 'interrupted'}
 
 
 TOOLS = (
-    'check_agents', 'open_room', 'list_rooms', 'dispatch', 'bind_liaison', 'post_note',
-    'room_status', 'read_run', 'cancel_run', 'backend_requests', 'claim_backend',
+    'open_progress_panel', 'panel_snapshot', 'check_agents', 'open_room', 'list_rooms', 'dispatch', 'bind_liaison', 'post_note',
+    'room_status', 'park_run', 'read_run', 'cancel_run', 'backend_requests', 'claim_backend',
     'release_backend_claim', 'attach_backend', 'complete_backend', 'post_feedback', 'forward_feedback', 'record_artifact',
 )
 
@@ -48,7 +48,7 @@ async def stdio_surface(session, init):
     }
 
 
-EXPECTED_SURFACE = {'tools': sorted(TOOLS), 'resources': [], 'resource_templates': [], 'ui_tools': []}
+EXPECTED_SURFACE = {'tools': sorted(TOOLS), 'resources': ['ui://agent-relay/progress.html'], 'resource_templates': [], 'ui_tools': ['open_progress_panel', 'panel_snapshot']}
 
 
 def room_status_matches_read_run(room, run_ids, board, details):

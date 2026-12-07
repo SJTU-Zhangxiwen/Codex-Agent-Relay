@@ -1,0 +1,1608 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agent Relay 进度面板</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: var(--color-background-primary, #f6f7f9);
+      --surface: var(--color-background-secondary, #ffffff);
+      --surface-muted: var(--color-background-tertiary, #eef1f5);
+      --text: var(--color-text-primary, #17202a);
+      --text-muted: var(--color-text-secondary, #5b6673);
+      --border: var(--color-border-primary, #dce1e8);
+      --accent: var(--color-text-info, #2563eb);
+      --accent-bg: rgba(37, 99, 235, 0.11);
+      --ok: #15803d;
+      --ok-bg: rgba(21, 128, 61, 0.12);
+      --warn: #b45309;
+      --warn-bg: rgba(180, 83, 9, 0.13);
+      --err: #b91c1c;
+      --err-bg: rgba(185, 28, 28, 0.12);
+      --muted-badge: #52606d;
+      --muted-badge-bg: rgba(82, 96, 109, 0.13);
+      --radius: var(--border-radius-md, 10px);
+      --font-sans: var(--font-sans, system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif);
+      --font-mono: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        --bg: var(--color-background-primary, #111418);
+        --surface: var(--color-background-secondary, #181c22);
+        --surface-muted: var(--color-background-tertiary, #222831);
+        --text: var(--color-text-primary, #e6edf3);
+        --text-muted: var(--color-text-secondary, #9aa4b2);
+        --border: var(--color-border-primary, #2b323d);
+        --accent: var(--color-text-info, #60a5fa);
+        --accent-bg: rgba(96, 165, 250, 0.16);
+        --ok: #4ade80;
+        --ok-bg: rgba(74, 222, 128, 0.15);
+        --warn: #fbbf24;
+        --warn-bg: rgba(251, 191, 36, 0.16);
+        --err: #f87171;
+        --err-bg: rgba(248, 113, 113, 0.16);
+        --muted-badge: #9aa4b2;
+        --muted-badge-bg: rgba(154, 164, 178, 0.16);
+      }
+    }
+
+    :root[data-theme="dark"] {
+      --bg: var(--color-background-primary, #111418);
+      --surface: var(--color-background-secondary, #181c22);
+      --surface-muted: var(--color-background-tertiary, #222831);
+      --text: var(--color-text-primary, #e6edf3);
+      --text-muted: var(--color-text-secondary, #9aa4b2);
+      --border: var(--color-border-primary, #2b323d);
+      --accent: var(--color-text-info, #60a5fa);
+      --accent-bg: rgba(96, 165, 250, 0.16);
+      --ok: #4ade80;
+      --ok-bg: rgba(74, 222, 128, 0.15);
+      --warn: #fbbf24;
+      --warn-bg: rgba(251, 191, 36, 0.16);
+      --err: #f87171;
+      --err-bg: rgba(248, 113, 113, 0.16);
+      --muted-badge: #9aa4b2;
+      --muted-badge-bg: rgba(154, 164, 178, 0.16);
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .shell {
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      max-width: 960px;
+      margin: 0 auto;
+    }
+
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .title-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .title {
+      font-size: 14px;
+      font-weight: 600;
+      margin: 0;
+      white-space: nowrap;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 500;
+      background: var(--muted-badge-bg);
+      color: var(--muted-badge);
+      white-space: nowrap;
+    }
+
+    .status-pill.live {
+      background: var(--ok-bg);
+      color: var(--ok);
+    }
+
+    .status-pill.warn {
+      background: var(--warn-bg);
+      color: var(--warn);
+    }
+
+    .status-pill.err {
+      background: var(--err-bg);
+      color: var(--err);
+    }
+
+    .dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: currentColor;
+      flex: 0 0 auto;
+    }
+
+    .dot.pulse {
+      animation: pulse 1.6s ease-in-out infinite;
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.4; transform: scale(0.8); }
+    }
+
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      border-radius: 7px;
+      padding: 4px 9px;
+      font-size: 12px;
+      font-family: inherit;
+      cursor: pointer;
+      line-height: 1.3;
+    }
+
+    .btn:hover:not(:disabled) {
+      background: var(--surface-muted);
+    }
+
+    .btn:disabled {
+      opacity: 0.55;
+      cursor: default;
+    }
+
+    .room-card,
+    .notice-card,
+    .run-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 10px 12px;
+    }
+
+    .room-card {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .room-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .mono-chip {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      background: var(--surface-muted);
+      color: var(--text);
+      padding: 1px 6px;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+      word-break: break-all;
+    }
+
+    .room-goal {
+      margin: 0;
+      font-size: 13px;
+      font-weight: 500;
+      word-break: break-word;
+    }
+
+    .room-stats {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .banner {
+      display: none;
+      padding: 8px 10px;
+      border-radius: 8px;
+      font-size: 12px;
+      border: 1px solid transparent;
+      word-break: break-word;
+    }
+
+    .banner.visible {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .banner.error {
+      background: var(--err-bg);
+      color: var(--err);
+      border-color: rgba(185, 28, 28, 0.28);
+    }
+
+    .banner.warn {
+      background: var(--warn-bg);
+      color: var(--warn);
+      border-color: rgba(180, 83, 9, 0.28);
+    }
+
+    .notice-card {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .notice-title {
+      margin: 0;
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .notice-text {
+      margin: 0;
+      color: var(--text-muted);
+      font-size: 12px;
+    }
+
+    .code-line {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      background: var(--surface-muted);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 6px 8px;
+      word-break: break-all;
+      user-select: all;
+    }
+
+    .runs-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .run-card {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .run-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .run-id-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      min-width: 0;
+    }
+
+    .agent-tag {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: var(--accent-bg);
+      color: var(--accent);
+    }
+
+    .state-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .state-running { background: var(--accent-bg); color: var(--accent); }
+    .state-waiting_backend,
+    .state-cancelling { background: var(--warn-bg); color: var(--warn); }
+    .state-done { background: var(--ok-bg); color: var(--ok); }
+    .state-failed,
+    .state-blocked,
+    .state-interrupted { background: var(--err-bg); color: var(--err); }
+    .state-queued,
+    .state-cancelled,
+    .state-unknown { background: var(--muted-badge-bg); color: var(--muted-badge); }
+
+    .run-time {
+      font-size: 11px;
+      color: var(--text-muted);
+      white-space: nowrap;
+    }
+
+    .run-task {
+      margin: 0;
+      font-size: 12.5px;
+      color: var(--text);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .model-box {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 8px;
+      border-radius: 7px;
+      background: var(--surface-muted);
+      font-size: 11.5px;
+    }
+
+    .model-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      max-width: 100%;
+    }
+
+    .model-label {
+      color: var(--text-muted);
+      font-weight: 500;
+      white-space: nowrap;
+    }
+
+    .model-val {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      word-break: break-all;
+    }
+
+    .model-val.reported {
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .model-val.empty {
+      color: var(--text-muted);
+      font-family: var(--font-sans);
+    }
+
+    .model-diff {
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 600;
+      background: var(--warn-bg);
+      color: var(--warn);
+    }
+
+    .model-match {
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 500;
+      background: var(--ok-bg);
+      color: var(--ok);
+    }
+
+    .section-block {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .section-label {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-muted);
+    }
+
+    .activity-box {
+      font-size: 12px;
+      color: var(--text);
+      background: var(--surface-muted);
+      border-left: 3px solid var(--accent);
+      border-radius: 4px;
+      padding: 5px 8px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .public-box {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      line-height: 1.45;
+      color: var(--text);
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 7px 9px;
+      margin: 0;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 220px;
+      overflow-y: auto;
+    }
+
+    .public-empty {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin: 0;
+    }
+
+    .hidden {
+      display: none !important;
+    }
+  </style>
+</head>
+<body>
+  <main class="shell" id="app">
+    <header class="topbar">
+      <div class="title-group">
+        <h1 class="title">Agent Relay 进度</h1>
+        <span class="status-pill" id="status-pill">
+          <span class="dot" id="status-dot"></span>
+          <span id="status-text">初始化中</span>
+        </span>
+      </div>
+      <div class="controls">
+        <button type="button" class="btn hidden" id="toggle-poll-btn">暂停</button>
+        <button type="button" class="btn" id="refresh-btn">刷新</button>
+      </div>
+    </header>
+
+    <div class="banner" id="banner" role="alert">
+      <span id="banner-text"></span>
+      <button type="button" class="btn hidden" id="reconnect-btn">重新连接</button>
+    </div>
+
+    <section class="room-card hidden" id="room-card">
+      <div class="room-meta">
+        <span class="mono-chip" id="room-id-text"></span>
+        <span id="sync-time-text"></span>
+      </div>
+      <p class="room-goal" id="room-goal-text"></p>
+      <div class="room-stats" id="room-stats-text"></div>
+    </section>
+
+    <section class="notice-card hidden" id="notice-card">
+      <h2 class="notice-title" id="notice-title"></h2>
+      <p class="notice-text" id="notice-body"></p>
+      <div class="code-line hidden" id="notice-code"></div>
+      <p class="notice-text hidden" id="notice-foot"></p>
+    </section>
+
+    <section class="runs-list" id="runs-list" aria-live="polite"></section>
+  </main>
+
+  <script>
+    (function () {
+      "use strict";
+
+      var PROTOCOL_VERSION = "2026-01-26";
+      var POLL_INTERVAL_MS = 2000;
+      var INIT_TIMEOUT_MS = 8000;
+      var CALL_TIMEOUT_MS = 10000;
+      var INITIAL_PROBE_DELAY_MS = 160;
+      var TOOL_INPUT_FETCH_DELAY_MS = 80;
+
+      var STATE_LABELS = {
+        queued: "排队中",
+        running: "运行中",
+        waiting_backend: "等待后端",
+        cancelling: "取消中",
+        done: "已完成",
+        failed: "失败",
+        blocked: "阻塞",
+        cancelled: "已取消",
+        interrupted: "已中断"
+      };
+
+      var ACTIVE_STATES = {
+        queued: true,
+        running: true,
+        waiting_backend: true,
+        cancelling: true
+      };
+
+      var AGENT_LABELS = {
+        antigravity: "Antigravity",
+        claude: "Claude Code"
+      };
+
+      var els = {
+        app: document.getElementById("app"),
+        statusPill: document.getElementById("status-pill"),
+        statusDot: document.getElementById("status-dot"),
+        statusText: document.getElementById("status-text"),
+        togglePollBtn: document.getElementById("toggle-poll-btn"),
+        refreshBtn: document.getElementById("refresh-btn"),
+        banner: document.getElementById("banner"),
+        bannerText: document.getElementById("banner-text"),
+        reconnectBtn: document.getElementById("reconnect-btn"),
+        roomCard: document.getElementById("room-card"),
+        roomIdText: document.getElementById("room-id-text"),
+        syncTimeText: document.getElementById("sync-time-text"),
+        roomGoalText: document.getElementById("room-goal-text"),
+        roomStatsText: document.getElementById("room-stats-text"),
+        noticeCard: document.getElementById("notice-card"),
+        noticeTitle: document.getElementById("notice-title"),
+        noticeBody: document.getElementById("notice-body"),
+        noticeCode: document.getElementById("notice-code"),
+        noticeFoot: document.getElementById("notice-foot"),
+        runsList: document.getElementById("runs-list")
+      };
+
+      var isEmbedded = Boolean(window.parent && window.parent !== window);
+
+      var state = {
+        nextRpcId: 1,
+        pendingRpc: new Map(),
+        initialized: false,
+        initializing: false,
+        destroyed: false,
+        boundRoomId: null,
+        snapshot: null,
+        snapshotDigest: "",
+        lastSyncAt: null,
+        inFlightId: null,
+        inFlightEpoch: -1,
+        nextFetchSeq: 1,
+        pendingRefresh: false,
+        userPaused: false,
+        wasPausedByLifecycle: false,
+        epoch: 0,
+        pollTimer: null,
+        probeTimer: null,
+        inputFetchTimer: null,
+        lastReportedSize: { width: 0, height: 0 }
+      };
+
+      function nonEmptyString(val) {
+        return typeof val === "string" && val.trim().length > 0 ? val.trim() : null;
+      }
+
+      function clearTimer(key) {
+        if (state[key] !== null) {
+          clearTimeout(state[key]);
+          state[key] = null;
+        }
+      }
+
+      function postToHost(payload) {
+        if (!isEmbedded || state.destroyed) {
+          return;
+        }
+        window.parent.postMessage(payload, "*");
+      }
+
+      function sendNotification(method, params) {
+        postToHost({
+          jsonrpc: "2.0",
+          method: method,
+          params: params || {}
+        });
+      }
+
+      function sendRequest(method, params, timeoutMs) {
+        if (!isEmbedded) {
+          return Promise.reject(new Error("当前页面未运行在 MCP Apps 宿主 iframe 中"));
+        }
+        if (state.destroyed) {
+          return Promise.reject(new Error("面板已卸载"));
+        }
+        var id = state.nextRpcId++;
+        return new Promise(function (resolve, reject) {
+          var timer = setTimeout(function () {
+            if (state.pendingRpc.has(id)) {
+              state.pendingRpc.delete(id);
+              reject(new Error("请求超时: " + method));
+            }
+          }, timeoutMs || CALL_TIMEOUT_MS);
+
+          state.pendingRpc.set(id, {
+            resolve: resolve,
+            reject: reject,
+            timer: timer,
+            method: method
+          });
+
+          postToHost({
+            jsonrpc: "2.0",
+            id: id,
+            method: method,
+            params: params || {}
+          });
+        });
+      }
+
+      function rejectAllPending(reason) {
+        state.pendingRpc.forEach(function (entry) {
+          clearTimeout(entry.timer);
+          entry.reject(new Error(reason));
+        });
+        state.pendingRpc.clear();
+      }
+
+      function setStatus(kind, text, pulsing) {
+        els.statusPill.className = "status-pill" + (kind ? " " + kind : "");
+        els.statusDot.className = "dot" + (pulsing ? " pulse" : "");
+        els.statusText.textContent = text;
+      }
+
+      function showBanner(kind, message, showReconnect) {
+        if (!message) {
+          els.banner.className = "banner";
+          els.bannerText.textContent = "";
+          els.reconnectBtn.classList.add("hidden");
+          return;
+        }
+        els.banner.className = "banner visible " + (kind || "error");
+        els.bannerText.textContent = message;
+        if (showReconnect) {
+          els.reconnectBtn.classList.remove("hidden");
+        } else {
+          els.reconnectBtn.classList.add("hidden");
+        }
+      }
+
+      function showNotice(title, body, codeText, footText) {
+        els.noticeCard.classList.remove("hidden");
+        els.noticeTitle.textContent = title || "";
+        els.noticeBody.textContent = body || "";
+        if (codeText) {
+          els.noticeCode.textContent = codeText;
+          els.noticeCode.classList.remove("hidden");
+        } else {
+          els.noticeCode.textContent = "";
+          els.noticeCode.classList.add("hidden");
+        }
+        if (footText) {
+          els.noticeFoot.textContent = footText;
+          els.noticeFoot.classList.remove("hidden");
+        } else {
+          els.noticeFoot.textContent = "";
+          els.noticeFoot.classList.add("hidden");
+        }
+      }
+
+      function hideNotice() {
+        els.noticeCard.classList.add("hidden");
+      }
+
+      function applyHostContext(ctx) {
+        if (!ctx || typeof ctx !== "object") {
+          return;
+        }
+        if (ctx.theme === "dark" || ctx.theme === "light") {
+          document.documentElement.setAttribute("data-theme", ctx.theme);
+        }
+        if (ctx.styles && ctx.styles.variables && typeof ctx.styles.variables === "object") {
+          var vars = ctx.styles.variables;
+          Object.keys(vars).forEach(function (key) {
+            var val = vars[key];
+            if (
+              /^--[a-zA-Z0-9-]+$/.test(key) &&
+              typeof val === "string" &&
+              val.length <= 200 &&
+              !/[;{}]/.test(val) &&
+              !/url\s*\(/i.test(val)
+            ) {
+              document.documentElement.style.setProperty(key, val);
+            }
+          });
+        }
+        if (ctx.safeAreaInsets && typeof ctx.safeAreaInsets === "object") {
+          var s = ctx.safeAreaInsets;
+          var top = Number(s.top) || 0;
+          var right = Number(s.right) || 0;
+          var bottom = Number(s.bottom) || 0;
+          var left = Number(s.left) || 0;
+          if (top >= 0 && right >= 0 && bottom >= 0 && left >= 0) {
+            els.app.style.paddingTop = (12 + Math.min(top, 64)) + "px";
+            els.app.style.paddingRight = (12 + Math.min(right, 64)) + "px";
+            els.app.style.paddingBottom = (12 + Math.min(bottom, 64)) + "px";
+            els.app.style.paddingLeft = (12 + Math.min(left, 64)) + "px";
+          }
+        }
+      }
+
+      function reportSize() {
+        if (!state.initialized || state.destroyed) {
+          return;
+        }
+        var rect = els.app.getBoundingClientRect();
+        var width = Math.ceil(rect.width);
+        var height = Math.ceil(els.app.scrollHeight);
+        if (
+          width > 0 &&
+          height > 0 &&
+          (width !== state.lastReportedSize.width || height !== state.lastReportedSize.height)
+        ) {
+          state.lastReportedSize = { width: width, height: height };
+          sendNotification("ui/notifications/size-changed", {
+            width: width,
+            height: height
+          });
+        }
+      }
+
+      function parseTimestampMs(raw) {
+        if (raw === null || raw === undefined || typeof raw === "boolean") {
+          return null;
+        }
+        if (typeof raw === "number" && isFinite(raw)) {
+          return raw > 1e12 ? raw : raw * 1000;
+        }
+        if (typeof raw === "string") {
+          var trimmed = raw.trim();
+          if (!trimmed) {
+            return null;
+          }
+          var asNum = Number(trimmed);
+          if (isFinite(asNum) && /^\d+(\.\d+)?$/.test(trimmed)) {
+            return asNum > 1e12 ? asNum : asNum * 1000;
+          }
+          var parsed = Date.parse(trimmed);
+          return isFinite(parsed) ? parsed : null;
+        }
+        return null;
+      }
+
+      function pad2(n) {
+        return n < 10 ? "0" + n : String(n);
+      }
+
+      function formatClock(ms) {
+        var d = new Date(ms);
+        return pad2(d.getHours()) + ":" + pad2(d.getMinutes()) + ":" + pad2(d.getSeconds());
+      }
+
+      function formatRelativeTime(raw) {
+        var ms = parseTimestampMs(raw);
+        if (ms === null) {
+          return { text: "时间未知", title: "" };
+        }
+        var diffSec = Math.round((Date.now() - ms) / 1000);
+        var rel;
+        if (diffSec < 0) {
+          rel = formatClock(ms);
+        } else if (diffSec < 5) {
+          rel = "刚刚";
+        } else if (diffSec < 60) {
+          rel = diffSec + "秒前";
+        } else if (diffSec < 3600) {
+          rel = Math.floor(diffSec / 60) + "分钟前";
+        } else if (diffSec < 86400) {
+          rel = Math.floor(diffSec / 3600) + "小时前";
+        } else {
+          rel = Math.floor(diffSec / 86400) + "天前";
+        }
+        return {
+          text: rel + " · " + formatClock(ms),
+          title: new Date(ms).toLocaleString()
+        };
+      }
+
+      function extractToolError(result) {
+        if (!result || typeof result !== "object" || !result.isError) {
+          return null;
+        }
+        if (Array.isArray(result.content)) {
+          var parts = [];
+          for (var i = 0; i < result.content.length; i++) {
+            var item = result.content[i];
+            if (item && typeof item.text === "string" && item.text.trim()) {
+              parts.push(item.text.trim());
+            }
+          }
+          if (parts.length > 0) {
+            return parts.join(" ");
+          }
+        }
+        return "工具调用返回错误";
+      }
+
+      function extractSnapshot(payload) {
+        if (!payload || typeof payload !== "object") {
+          return null;
+        }
+        var candidate = null;
+        if (payload.structuredContent && typeof payload.structuredContent === "object") {
+          candidate = payload.structuredContent;
+        } else if (
+          payload.result &&
+          typeof payload.result === "object" &&
+          payload.result.structuredContent &&
+          typeof payload.result.structuredContent === "object"
+        ) {
+          candidate = payload.result.structuredContent;
+        } else if (Array.isArray(payload.content)) {
+          for (var i = 0; i < payload.content.length; i++) {
+            var block = payload.content[i];
+            if (block && block.type === "text" && typeof block.text === "string") {
+              var txt = block.text.trim();
+              if (txt.charAt(0) === "{") {
+                try {
+                  var parsed = JSON.parse(txt);
+                  if (parsed && typeof parsed === "object" && ("bound" in parsed || "runs" in parsed || "room_id" in parsed)) {
+                    candidate = parsed;
+                    break;
+                  }
+                } catch (_e) {
+                  // ignore non-JSON text content
+                }
+              }
+            }
+          }
+        } else if ("bound" in payload || "runs" in payload) {
+          candidate = payload;
+        }
+
+        if (!candidate || typeof candidate !== "object") {
+          return null;
+        }
+
+        var roomId = nonEmptyString(candidate.room_id);
+        var bound = typeof candidate.bound === "boolean" ? candidate.bound : Boolean(roomId);
+        var runs = Array.isArray(candidate.runs) ? candidate.runs : [];
+
+        return {
+          room_id: roomId,
+          goal: typeof candidate.goal === "string" ? candidate.goal : "",
+          bound: bound && Boolean(roomId),
+          runs: runs.map(function (r) {
+            var item = r && typeof r === "object" ? r : {};
+            return {
+              id: nonEmptyString(item.id) || "未知运行",
+              agent: nonEmptyString(item.agent) || "unknown",
+              task: typeof item.task === "string" ? item.task : "",
+              state: nonEmptyString(item.state) || "unknown",
+              requested_model: nonEmptyString(item.requested_model),
+              reported_model: nonEmptyString(item.reported_model),
+              effort: nonEmptyString(item.effort) || nonEmptyString(item.reasoning_effort),
+              latest_activity: typeof item.latest_activity === "string" ? item.latest_activity.trim() : "",
+              latest_public: typeof item.latest_public === "string" ? item.latest_public : "",
+              updated_at: item.updated_at !== undefined ? item.updated_at : null
+            };
+          })
+        };
+      }
+
+      function updateStatusHeader() {
+        if (!isEmbedded) {
+          setStatus("warn", "独立预览", false);
+          return;
+        }
+        if (state.destroyed) {
+          setStatus("", "已关闭", false);
+          return;
+        }
+        if (!state.initialized) {
+          setStatus("", state.initializing ? "初始化中" : "未连接", state.initializing);
+          return;
+        }
+        if (!state.boundRoomId) {
+          setStatus("warn", "未绑定房间", false);
+          return;
+        }
+        if (document.hidden) {
+          setStatus("", "后台暂停", false);
+          return;
+        }
+        if (state.userPaused) {
+          setStatus("warn", "已暂停轮询", false);
+          return;
+        }
+        setStatus("live", "实时 · 2s", true);
+      }
+
+      function updateControls() {
+        if (state.boundRoomId) {
+          els.togglePollBtn.classList.remove("hidden");
+          els.togglePollBtn.textContent = state.userPaused ? "继续" : "暂停";
+        } else {
+          els.togglePollBtn.classList.add("hidden");
+        }
+        els.refreshBtn.disabled =
+          !isEmbedded ||
+          !state.initialized ||
+          (state.inFlightId !== null && state.inFlightEpoch === state.epoch) ||
+          state.destroyed;
+      }
+
+      function renderUnboundState() {
+        els.roomCard.classList.add("hidden");
+        els.runsList.textContent = "";
+        state.snapshotDigest = "";
+        showNotice(
+          "当前聊天未绑定任务室",
+          "宿主未能自动识别当前聊天对应的任务室。请在本聊天中调用以下工具并传入 room_id：",
+          "open_progress_panel(room_id)",
+          "为避免跨聊天串台，面板不会自动猜测最近任务室，也不会列出全局账本。"
+        );
+        updateControls();
+        updateStatusHeader();
+        reportSize();
+      }
+
+      function buildRunCard(run) {
+        var card = document.createElement("article");
+        card.className = "run-card";
+        card.setAttribute("data-run-id", run.id);
+
+        // Header: agent, run id, state badge, updated_at
+        var head = document.createElement("div");
+        head.className = "run-head";
+
+        var idGroup = document.createElement("div");
+        idGroup.className = "run-id-group";
+
+        var agentTag = document.createElement("span");
+        agentTag.className = "agent-tag";
+        var agentKey = run.agent.toLowerCase();
+        agentTag.textContent = AGENT_LABELS[agentKey] || run.agent;
+        idGroup.appendChild(agentTag);
+
+        var runIdEl = document.createElement("span");
+        runIdEl.className = "mono-chip";
+        runIdEl.textContent = run.id;
+        idGroup.appendChild(runIdEl);
+
+        var stateKey = run.state.toLowerCase();
+        var stateBadge = document.createElement("span");
+        stateBadge.className = "state-badge state-" + (STATE_LABELS[stateKey] ? stateKey : "unknown");
+        var stateDot = document.createElement("span");
+        stateDot.className = "dot" + (stateKey === "running" || stateKey === "waiting_backend" ? " pulse" : "");
+        var stateLabel = document.createElement("span");
+        stateLabel.textContent = STATE_LABELS[stateKey] || run.state;
+        stateBadge.appendChild(stateDot);
+        stateBadge.appendChild(stateLabel);
+        idGroup.appendChild(stateBadge);
+
+        head.appendChild(idGroup);
+
+        var timeInfo = formatRelativeTime(run.updated_at);
+        var timeEl = document.createElement("span");
+        timeEl.className = "run-time";
+        timeEl.setAttribute("data-updated-at", run.updated_at !== null ? String(run.updated_at) : "");
+        timeEl.textContent = timeInfo.text;
+        if (timeInfo.title) {
+          timeEl.title = timeInfo.title;
+        }
+        head.appendChild(timeEl);
+        card.appendChild(head);
+
+        // Task description
+        if (run.task) {
+          var taskEl = document.createElement("p");
+          taskEl.className = "run-task";
+          taskEl.textContent = run.task;
+          card.appendChild(taskEl);
+        }
+
+        // Model distinction: reported vs requested + effort
+        var modelBox = document.createElement("div");
+        modelBox.className = "model-box";
+
+        var reportedWrap = document.createElement("span");
+        reportedWrap.className = "model-item";
+        var reportedLabel = document.createElement("span");
+        reportedLabel.className = "model-label";
+        reportedLabel.textContent = "CLI 实报:";
+        var reportedVal = document.createElement("span");
+        reportedVal.className = "model-val " + (run.reported_model ? "reported" : "empty");
+        reportedVal.textContent = run.reported_model || "未报告";
+        reportedWrap.appendChild(reportedLabel);
+        reportedWrap.appendChild(reportedVal);
+        modelBox.appendChild(reportedWrap);
+
+        var requestedWrap = document.createElement("span");
+        requestedWrap.className = "model-item";
+        var requestedLabel = document.createElement("span");
+        requestedLabel.className = "model-label";
+        requestedLabel.textContent = "请求模型:";
+        var requestedVal = document.createElement("span");
+        requestedVal.className = "model-val " + (run.requested_model ? "" : "empty");
+        requestedVal.textContent = run.requested_model || "未指定";
+        requestedWrap.appendChild(requestedLabel);
+        requestedWrap.appendChild(requestedVal);
+        modelBox.appendChild(requestedWrap);
+
+        if (run.reported_model && run.requested_model) {
+          var same = run.reported_model.toLowerCase() === run.requested_model.toLowerCase();
+          var diffTag = document.createElement("span");
+          diffTag.className = same ? "model-match" : "model-diff";
+          diffTag.textContent = same ? "实报与请求一致" : "实报 ≠ 请求";
+          modelBox.appendChild(diffTag);
+        }
+
+        if (run.effort) {
+          var effortWrap = document.createElement("span");
+          effortWrap.className = "model-item";
+          var effortLabel = document.createElement("span");
+          effortLabel.className = "model-label";
+          effortLabel.textContent = "推理强度:";
+          var effortVal = document.createElement("span");
+          effortVal.className = "model-val";
+          effortVal.textContent = run.effort;
+          effortWrap.appendChild(effortLabel);
+          effortWrap.appendChild(effortVal);
+          modelBox.appendChild(effortWrap);
+        }
+
+        card.appendChild(modelBox);
+
+        // Latest activity
+        if (run.latest_activity) {
+          var actBlock = document.createElement("div");
+          actBlock.className = "section-block";
+          var actLabel = document.createElement("div");
+          actLabel.className = "section-label";
+          actLabel.textContent = "最近动态";
+          var actBox = document.createElement("div");
+          actBox.className = "activity-box";
+          actBox.textContent = run.latest_activity;
+          actBlock.appendChild(actLabel);
+          actBlock.appendChild(actBox);
+          card.appendChild(actBlock);
+        }
+
+        // Latest public output
+        var pubBlock = document.createElement("div");
+        pubBlock.className = "section-block";
+        var pubLabel = document.createElement("div");
+        pubLabel.className = "section-label";
+        pubLabel.textContent = "公开输出";
+        pubBlock.appendChild(pubLabel);
+
+        if (run.latest_public && run.latest_public.trim().length > 0) {
+          var pubPre = document.createElement("pre");
+          pubPre.className = "public-box";
+          pubPre.textContent = run.latest_public;
+          pubBlock.appendChild(pubPre);
+        } else {
+          var pubEmpty = document.createElement("p");
+          pubEmpty.className = "public-empty";
+          pubEmpty.textContent = "暂无公开输出";
+          pubBlock.appendChild(pubEmpty);
+        }
+        card.appendChild(pubBlock);
+
+        return card;
+      }
+
+      function refreshRelativeTimestampsInPlace() {
+        if (state.lastSyncAt) {
+          els.syncTimeText.textContent = "同步于 " + formatClock(state.lastSyncAt);
+        }
+        var timeNodes = els.runsList.querySelectorAll(".run-time");
+        for (var i = 0; i < timeNodes.length; i++) {
+          var node = timeNodes[i];
+          var raw = node.getAttribute("data-updated-at");
+          if (raw) {
+            var info = formatRelativeTime(raw);
+            node.textContent = info.text;
+          }
+        }
+      }
+
+      function renderBoundSnapshot(snapshot) {
+        els.roomCard.classList.remove("hidden");
+        els.roomIdText.textContent = snapshot.room_id;
+        els.roomGoalText.textContent = snapshot.goal || "（未填写任务室目标）";
+        if (state.lastSyncAt) {
+          els.syncTimeText.textContent = "同步于 " + formatClock(state.lastSyncAt);
+        }
+
+        var runs = snapshot.runs;
+        var activeCount = 0;
+        var waitingBackendCount = 0;
+        var doneCount = 0;
+        var errorCount = 0;
+        for (var i = 0; i < runs.length; i++) {
+          var s = runs[i].state.toLowerCase();
+          if (ACTIVE_STATES[s]) {
+            activeCount++;
+          }
+          if (s === "waiting_backend") {
+            waitingBackendCount++;
+          } else if (s === "done") {
+            doneCount++;
+          } else if (s === "failed" || s === "blocked" || s === "interrupted") {
+            errorCount++;
+          }
+        }
+
+        var statParts = ["共 " + runs.length + " 个运行"];
+        if (activeCount > 0) statParts.push("进行中 " + activeCount);
+        if (waitingBackendCount > 0) statParts.push("等待后端 " + waitingBackendCount);
+        if (doneCount > 0) statParts.push("已完成 " + doneCount);
+        if (errorCount > 0) statParts.push("异常/阻塞 " + errorCount);
+        els.roomStatsText.textContent = statParts.join(" · ");
+
+        if (runs.length === 0) {
+          els.runsList.textContent = "";
+          state.snapshotDigest = "empty:" + snapshot.room_id + ":" + snapshot.goal;
+          showNotice(
+            "任务室已绑定，尚无运行记录",
+            "新派发的外部子代理任务会自动出现在这里（每 2 秒自动同步）。",
+            "",
+            ""
+          );
+          updateControls();
+          updateStatusHeader();
+          reportSize();
+          return;
+        }
+
+        hideNotice();
+
+        var digest = JSON.stringify(snapshot);
+        if (digest === state.snapshotDigest) {
+          refreshRelativeTimestampsInPlace();
+          updateControls();
+          updateStatusHeader();
+          return;
+        }
+        state.snapshotDigest = digest;
+
+        var frag = document.createDocumentFragment();
+        for (var j = 0; j < runs.length; j++) {
+          frag.appendChild(buildRunCard(runs[j]));
+        }
+        els.runsList.textContent = "";
+        els.runsList.appendChild(frag);
+
+        updateControls();
+        updateStatusHeader();
+        reportSize();
+      }
+
+      function scheduleNextPoll() {
+        clearTimer("pollTimer");
+        if (
+          state.destroyed ||
+          !state.initialized ||
+          !state.boundRoomId ||
+          state.userPaused ||
+          document.hidden
+        ) {
+          return;
+        }
+        state.pollTimer = setTimeout(function () {
+          state.pollTimer = null;
+          fetchSnapshot({ roomId: state.boundRoomId, fromPoll: true });
+        }, POLL_INTERVAL_MS);
+      }
+
+      function applySnapshot(snapshot, source) {
+        state.snapshot = snapshot;
+        state.lastSyncAt = Date.now();
+        showBanner("", "", false);
+
+        if (!snapshot.bound || !snapshot.room_id) {
+          if (state.boundRoomId !== null) {
+            state.epoch++;
+          }
+          state.boundRoomId = null;
+          clearTimer("pollTimer");
+          clearTimer("inputFetchTimer");
+          renderUnboundState();
+          return;
+        }
+
+        var switched = state.boundRoomId !== snapshot.room_id;
+        if (switched) {
+          state.epoch++;
+          state.boundRoomId = snapshot.room_id;
+        }
+        renderBoundSnapshot(snapshot);
+        if (source !== "poll-pending") {
+          scheduleNextPoll();
+        }
+      }
+
+      function fetchSnapshot(options) {
+        var opts = options || {};
+        if (state.destroyed || !state.initialized) {
+          return;
+        }
+        if (state.inFlightId !== null && state.inFlightEpoch === state.epoch) {
+          if (opts.force) {
+            state.pendingRefresh = true;
+          }
+          return;
+        }
+
+        clearTimer("pollTimer");
+        var targetRoomId = opts.roomId !== undefined ? opts.roomId : state.boundRoomId;
+        var args = targetRoomId ? { room_id: targetRoomId } : {};
+        var reqEpoch = state.epoch;
+        var fetchId = state.nextFetchSeq++;
+
+        state.inFlightId = fetchId;
+        state.inFlightEpoch = reqEpoch;
+        state.pendingRefresh = false;
+        updateControls();
+
+        sendRequest("tools/call", {
+          name: "panel_snapshot",
+          arguments: args
+        }, CALL_TIMEOUT_MS).then(function (result) {
+          if (state.destroyed || reqEpoch !== state.epoch) {
+            return;
+          }
+          var errMsg = extractToolError(result);
+          if (errMsg) {
+            showBanner("error", "拉取快照失败：" + errMsg, false);
+            if (!state.boundRoomId && !state.snapshot) {
+              renderUnboundState();
+            }
+            scheduleNextPoll();
+            return;
+          }
+          var snap = extractSnapshot(result);
+          if (!snap) {
+            showBanner("error", "panel_snapshot 返回了无法识别的结构", false);
+            if (!state.boundRoomId && !state.snapshot) {
+              renderUnboundState();
+            }
+            scheduleNextPoll();
+            return;
+          }
+          applySnapshot(snap, "rpc");
+        }).catch(function (err) {
+          if (state.destroyed || reqEpoch !== state.epoch) {
+            return;
+          }
+          var msg = err && err.message ? err.message : String(err);
+          showBanner("error", "同步失败（保留上次视图）：" + msg, false);
+          if (!state.boundRoomId && !state.snapshot) {
+            renderUnboundState();
+          }
+          updateStatusHeader();
+          scheduleNextPoll();
+        }).finally(function () {
+          if (state.inFlightId === fetchId) {
+            state.inFlightId = null;
+            state.inFlightEpoch = -1;
+          }
+          updateControls();
+          if (
+            state.pendingRefresh &&
+            !state.destroyed &&
+            !document.hidden &&
+            state.inFlightId === null
+          ) {
+            state.pendingRefresh = false;
+            fetchSnapshot({ roomId: state.boundRoomId });
+          }
+        });
+      }
+
+      function bindRoomFromInput(roomId) {
+        var clean = nonEmptyString(roomId);
+        if (!clean) {
+          return;
+        }
+        clearTimer("probeTimer");
+        var changed = state.boundRoomId !== clean;
+        if (changed) {
+          state.epoch++;
+          state.boundRoomId = clean;
+          state.snapshot = null;
+          state.snapshotDigest = "";
+        }
+        updateControls();
+        updateStatusHeader();
+
+        // Give an immediately following ui/notifications/tool-result a brief chance
+        // to populate the initial view before issuing a redundant tools/call.
+        clearTimer("inputFetchTimer");
+        if (state.initialized && !document.hidden) {
+          state.inputFetchTimer = setTimeout(function () {
+            state.inputFetchTimer = null;
+            if (!state.destroyed && state.boundRoomId === clean && !state.snapshot) {
+              fetchSnapshot({ roomId: clean, force: true });
+            }
+          }, TOOL_INPUT_FETCH_DELAY_MS);
+        }
+      }
+
+      function handleToolInputNotification(params) {
+        if (!params || typeof params !== "object") {
+          return;
+        }
+        var args = params.arguments && typeof params.arguments === "object" ? params.arguments : params;
+        var roomId = nonEmptyString(args.room_id);
+        if (roomId) {
+          bindRoomFromInput(roomId);
+        }
+      }
+
+      function handleToolResultNotification(params) {
+        clearTimer("probeTimer");
+        clearTimer("inputFetchTimer");
+        if (!params || typeof params !== "object") {
+          return;
+        }
+        var errMsg = extractToolError(params);
+        if (errMsg) {
+          showBanner("error", "初始工具结果报错：" + errMsg, false);
+          if (!state.boundRoomId) {
+            renderUnboundState();
+          }
+          return;
+        }
+        var snap = extractSnapshot(params);
+        if (snap) {
+          applySnapshot(snap, "tool-result");
+        }
+      }
+
+      function handleHostRequest(msg) {
+        if (msg.method === "ui/resource-teardown") {
+          clearTimer("pollTimer");
+          clearTimer("probeTimer");
+          clearTimer("inputFetchTimer");
+          postToHost({ jsonrpc: "2.0", id: msg.id, result: {} });
+          state.destroyed = true;
+          rejectAllPending("面板已卸载");
+          updateStatusHeader();
+          updateControls();
+          return;
+        }
+        if (msg.method === "ping") {
+          postToHost({ jsonrpc: "2.0", id: msg.id, result: {} });
+          return;
+        }
+        postToHost({
+          jsonrpc: "2.0",
+          id: msg.id,
+          error: { code: -32601, message: "Method not found: " + msg.method }
+        });
+      }
+
+      function handleMessage(event) {
+        if (!isEmbedded || event.source !== window.parent) {
+          return;
+        }
+        var msg = event.data;
+        if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") {
+          return;
+        }
+
+        // JSON-RPC response to our outgoing request
+        if ("id" in msg && msg.id !== undefined && !("method" in msg)) {
+          var pending = state.pendingRpc.get(msg.id);
+          if (!pending) {
+            return;
+          }
+          state.pendingRpc.delete(msg.id);
+          clearTimeout(pending.timer);
+          if (msg.error) {
+            var errText = msg.error.message || "RPC 错误";
+            pending.reject(new Error(errText));
+          } else {
+            pending.resolve(msg.result);
+          }
+          return;
+        }
+
+        // JSON-RPC request from host (expects a response)
+        if ("method" in msg && "id" in msg && msg.id !== undefined) {
+          handleHostRequest(msg);
+          return;
+        }
+
+        // JSON-RPC notification from host
+        if ("method" in msg) {
+          switch (msg.method) {
+            case "ui/notifications/tool-input":
+              handleToolInputNotification(msg.params);
+              break;
+            case "ui/notifications/tool-result":
+              handleToolResultNotification(msg.params);
+              break;
+            case "ui/notifications/host-context-changed":
+              applyHostContext(msg.params);
+              break;
+            case "ui/notifications/tool-cancelled":
+              if (!state.snapshot) {
+                showBanner("warn", "初始工具调用已取消，可点击刷新重试", false);
+              }
+              break;
+            default:
+              break;
+          }
+        }
+      }
+
+      function initialize() {
+        if (!isEmbedded) {
+          showNotice(
+            "请在 MCP Apps 宿主侧栏中打开",
+            "该页面通过 MCP Apps 标准 iframe JSON-RPC postMessage 与父窗口通信，不依赖本地网页服务器。",
+            "open_progress_panel(room_id)",
+            "在当前聊天中调用 open_progress_panel(room_id) 即可展示并实时跟踪外部子代理进展。"
+          );
+          updateStatusHeader();
+          updateControls();
+          return;
+        }
+        if (state.initializing || state.initialized || state.destroyed) {
+          return;
+        }
+
+        state.initializing = true;
+        showBanner("", "", false);
+        updateStatusHeader();
+        updateControls();
+
+        sendRequest("ui/initialize", {
+          protocolVersion: PROTOCOL_VERSION,
+          appInfo: {
+            name: "agent-relay-progress-panel",
+            version: "1.0.0"
+          },
+          appCapabilities: {}
+        }, INIT_TIMEOUT_MS).then(function (result) {
+          if (state.destroyed) {
+            return;
+          }
+          state.initializing = false;
+          state.initialized = true;
+          if (result && result.hostContext) {
+            applyHostContext(result.hostContext);
+          }
+          sendNotification("ui/notifications/initialized", {});
+          updateStatusHeader();
+          updateControls();
+          reportSize();
+
+          if (state.snapshot) {
+            scheduleNextPoll();
+          } else if (state.boundRoomId) {
+            fetchSnapshot({ roomId: state.boundRoomId, force: true });
+          } else {
+            // Wait briefly for host-pushed tool-input / tool-result; otherwise probe current chat binding with {}.
+            clearTimer("probeTimer");
+            state.probeTimer = setTimeout(function () {
+              state.probeTimer = null;
+              if (!state.destroyed && !state.snapshot && !state.boundRoomId && !document.hidden) {
+                fetchSnapshot({ roomId: null });
+              }
+            }, INITIAL_PROBE_DELAY_MS);
+          }
+        }).catch(function (err) {
+          state.initializing = false;
+          var msg = err && err.message ? err.message : String(err);
+          showBanner("error", "与宿主初始化失败：" + msg, true);
+          updateStatusHeader();
+          updateControls();
+        });
+      }
+
+      function handleResume() {
+        state.wasPausedByLifecycle = false;
+        if (state.destroyed || !isEmbedded) {
+          return;
+        }
+        if (!state.initialized) {
+          initialize();
+          return;
+        }
+        updateStatusHeader();
+        if (state.boundRoomId) {
+          if (!state.userPaused) {
+            fetchSnapshot({ roomId: state.boundRoomId, force: true });
+          }
+        } else {
+          fetchSnapshot({ roomId: null, force: true });
+        }
+      }
+
+      function handlePause() {
+        state.wasPausedByLifecycle = true;
+        clearTimer("pollTimer");
+        clearTimer("probeTimer");
+        clearTimer("inputFetchTimer");
+        updateStatusHeader();
+      }
+
+      document.addEventListener("visibilitychange", function () {
+        if (document.hidden) {
+          handlePause();
+        } else {
+          handleResume();
+        }
+      });
+
+      window.addEventListener("pagehide", handlePause);
+      window.addEventListener("pageshow", function (ev) {
+        if (ev.persisted || state.wasPausedByLifecycle) {
+          handleResume();
+        }
+      });
+
+      els.refreshBtn.addEventListener("click", function () {
+        if (!state.initialized) {
+          initialize();
+          return;
+        }
+        fetchSnapshot({ roomId: state.boundRoomId, force: true });
+      });
+
+      els.togglePollBtn.addEventListener("click", function () {
+        state.userPaused = !state.userPaused;
+        updateControls();
+        updateStatusHeader();
+        if (state.userPaused) {
+          clearTimer("pollTimer");
+        } else if (!document.hidden && state.boundRoomId) {
+          fetchSnapshot({ roomId: state.boundRoomId, force: true });
+        }
+      });
+
+      els.reconnectBtn.addEventListener("click", function () {
+        initialize();
+      });
+
+      if (typeof ResizeObserver !== "undefined") {
+        var ro = new ResizeObserver(function () {
+          reportSize();
+        });
+        ro.observe(els.app);
+      }
+
+      window.addEventListener("message", handleMessage);
+      initialize();
+    })();
+  </script>
+</body>
+</html>

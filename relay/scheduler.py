@@ -1,17 +1,21 @@
-"""One OS-owned dispatcher per provider, with bounded concurrent CLI executions."""
+"""One OS-owned dispatcher per provider, with on-demand CLI workers."""
 from __future__ import annotations
 
 import asyncio
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import contextlib
 import logging
 import os
+import queue
 import threading
+import time
 
+from . import wake
 from .cli import RunError, invoke
 from .store import AGENTS
 
-MAX_GEMINI_WORKERS = 4
+
+_WAKE_DRAIN_LIMIT = 8
+_WAKE_DRAIN_SECONDS = 2.0
 
 
 @contextlib.contextmanager
@@ -35,15 +39,21 @@ def lane_lock(path):
 
 
 class Scheduler:
-    def __init__(self, store, *, demo=False, timeout=0, gemini_workers=MAX_GEMINI_WORKERS):
-        if type(gemini_workers) is not int or not 1 <= gemini_workers <= MAX_GEMINI_WORKERS:
-            raise ValueError("gemini_workers must be an integer from 1 to 4")
-        self.capacity = {"antigravity": gemini_workers, "claude": 1}
+    def __init__(self, store, *, demo=False, timeout=0, gemini_workers=0, claude_workers=0):
+        self.capacity = {"antigravity": gemini_workers, "claude": claude_workers}
+        if any(type(n) is not int or n < 0 for n in self.capacity.values()):
+            raise ValueError("worker counts must be nonnegative integers (0 = unlimited)")
         self.store, self.demo, self.timeout = store, demo, timeout
         self.stop = threading.Event()
-        self.threads = []
+        self.threads = []  # Provider lanes, each responsible for joining its workers.
+        self._callback = None
+        self._lanes_joined = threading.Event()
+        self._drain_until = 0.0
 
     def start(self):
+        if not self.demo:
+            self._callback = threading.Thread(target=self._callbacks, name="relay-callback", daemon=True)
+            self._callback.start()
         for agent in AGENTS:
             t = threading.Thread(target=self._lane, args=(agent,), name="relay-"+agent, daemon=True)
             t.start()
@@ -53,6 +63,33 @@ class Scheduler:
         self.stop.set()
         for t in self.threads:
             t.join()
+        if self._callback is not None:
+            if not self._lanes_joined.is_set():
+                self._drain_until = time.monotonic() + _WAKE_DRAIN_SECONDS
+                self._lanes_joined.set()
+            # A CLI call already in flight owns its claim. Do not wait for it
+            # beyond the budget or launch a second sender to retry it.
+            self._callback.join(max(0, self._drain_until - time.monotonic()))
+
+    def _callbacks(self):
+        while not self.stop.is_set():
+            try:
+                if wake.cli_path() and not self.stop.is_set() and wake.deliver_one(self.store):
+                    continue
+            except Exception:
+                logging.exception("Relay callback delivery")
+            self.stop.wait(1)
+
+        # Workers can publish interrupted/failed events as they exit.
+        self._lanes_joined.wait()
+        try:
+            for _ in range(_WAKE_DRAIN_LIMIT):
+                if time.monotonic() >= self._drain_until or not wake.cli_path():
+                    break
+                if time.monotonic() >= self._drain_until or not wake.deliver_one(self.store):
+                    break
+        except Exception:
+            logging.exception("Relay callback shutdown drain")
 
     def _lane(self, agent):
         while not self.stop.is_set():
@@ -72,21 +109,37 @@ class Scheduler:
         # Never claim ahead of a free slot: queued runs remain cancellable and can still take feedback.
         capacity = self.capacity[agent]
         active = set()
-        with ThreadPoolExecutor(max_workers=capacity, thread_name_prefix="relay-worker-" + agent) as pool:
+        errors = queue.SimpleQueue()
+
+        def execute(run):
+            try:
+                self._run(run)
+            except Exception as exc:
+                # A ledger failure outside normal CLI handling requires lane recovery.
+                errors.put(exc)
+
+        try:
             while not self.stop.is_set():
-                for future in tuple(active):
-                    if future.done():
-                        active.remove(future)
-                        future.result()
-                while len(active) < capacity and not self.stop.is_set():
+                active = {worker for worker in active if worker.is_alive()}
+                if not errors.empty():
+                    raise errors.get()
+                if not capacity or len(active) < capacity:
                     run = self.store.claim(agent, default_timeout=self.timeout)
-                    if run is None:
-                        break
-                    active.add(pool.submit(self._run, run))
-                if active:
-                    wait(active, timeout=.35, return_when=FIRST_COMPLETED)
-                else:
-                    self.stop.wait(.35)
+                    if run is not None:
+                        worker = threading.Thread(target=execute, args=(run,),
+                                                  name=f"relay-worker-{agent}-{run['id']}")
+                        try:
+                            worker.start()
+                        except RuntimeError as exc:
+                            self.store.finish(run["id"], "failed", turn=run["packet"]["turn"],
+                                              error=str(exc), code="runner_error")
+                            raise
+                        active.add(worker)
+                        continue
+                self.stop.wait(.35)
+        finally:
+            for worker in active:
+                worker.join()
 
     def _run(self, r):
         def stopped():
