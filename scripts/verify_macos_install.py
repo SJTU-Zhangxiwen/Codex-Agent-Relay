@@ -85,7 +85,7 @@ async def probe(manifest, data, work, room_id):
     # Don't resolve the executable symlink: that would also accept the base Python.
     if Path(cfg['command']) != Path(sys.executable):
         raise RuntimeError(f"Cached command {cfg['command']!r} is not installed Python {sys.executable}")
-    if '--data-dir' not in args or args[args.index('--data-dir') + 1:][:1] != [str(data)] or '--demo' in args:
+    if ('--data-dir', str(data)) not in zip(args, args[1:]) or '--demo' in args:
         raise RuntimeError(f'Expected a live launcher using --data-dir {data}; got args={args!r}')
     params = StdioServerParameters(**{**cfg, 'env': {**os.environ, **cfg.get('env', {})}})
     async with stdio_client(params) as (rx, tx), ClientSession(rx, tx, read_timeout_seconds=timedelta(seconds=35)) as session:
@@ -119,8 +119,9 @@ async def probe(manifest, data, work, room_id):
                 raise RuntimeError(f'open_room returned invalid id: {room_id!r}')
         rooms = (await call('list_rooms'))['rooms']
         board = await call('room_status', room_id=room_id)
-        if not any(r['id'] == room_id for r in rooms) or (board['room']['id'], board['room']['goal'],
-                board['room']['workspace'], board['runs']) != (room_id, goal, str(work), []):
+        saved = board['room']
+        matches = (saved['id'], saved['goal'], saved['workspace']) == (room_id, goal, str(work))
+        if not matches or board['runs'] != [] or not any(r['id'] == room_id for r in rooms):
             raise RuntimeError(f'Expected saved room {room_id} with no runs; list={rooms!r}, board={board!r}')
         return room_id
 

@@ -76,7 +76,7 @@ Relay runs `agy` directly, not the Manager GUI or its interactive shell hook. If
 uv run --no-project --python 3.11 python install_relay.py
 ```
 
-Requires `uv` and a Codex CLI with `plugin marketplace add` and `plugin add`. Run this from the repository root and keep the checkout in place. The private Python runtime, catalog and ledger default to `~/Library/Application Support/AgentRelay`. In a new Codex chat, call `check_agents`; sign in to the provider CLI separately before a live dispatch. The macOS CI checks installation and MCP startup, not desktop notifications or provider authentication.
+Requires `uv` and a Codex CLI with `plugin marketplace add` and `plugin add`. Run this from the repository root and keep the checkout in place. The private Python runtime, catalog and ledger default to `~/Library/Application Support/AgentRelay`. In a new Codex chat, call `check_agents`; sign in to the provider CLI separately before a live dispatch. Fresh install, MCP startup and reinstall with ledger preservation passed on [macOS 15 / Apple Silicon with Codex CLI 0.174.0](https://github.com/SJTU-Zhangxiwen/Codex-Agent-Relay/actions/runs/47762259793). This does not verify Intel Macs, desktop wake-up or provider authentication.
 
 ## Live Install & Sign-In (Windows)
 

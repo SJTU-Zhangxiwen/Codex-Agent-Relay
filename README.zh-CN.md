@@ -72,7 +72,7 @@ Relay 直接调用 `agy`，不经过 Manager 图形界面或终端的 shell hook
 uv run --no-project --python 3.11 python install_relay.py
 ```
 
-需要 `uv`，以及支持 `plugin marketplace add` 和 `plugin add` 的 Codex CLI。在仓库根目录运行，安装后保留仓库位置。独立 Python 环境、插件目录和工单账本默认放在 `~/Library/Application Support/AgentRelay`。开一个 Codex 聊天调用 `check_agents` 即可检查；实际派单前再登录相应的 CLI。macOS CI 检查安装和 MCP 启动，不验证桌面唤醒或第三方账号登录。
+需要 `uv`，以及支持 `plugin marketplace add` 和 `plugin add` 的 Codex CLI。在仓库根目录运行，安装后保留仓库位置。独立 Python 环境、插件目录和工单账本默认放在 `~/Library/Application Support/AgentRelay`。开一个 Codex 聊天调用 `check_agents` 即可检查；实际派单前再登录相应的 CLI。[macOS 15 / Apple Silicon 安装验收](https://github.com/SJTU-Zhangxiwen/Codex-Agent-Relay/actions/runs/47762259793)已通过：Codex CLI 0.174.0 可全新安装、启动 MCP，重装后仍能读回原房间。未验证 Intel Mac、桌面唤醒或第三方账号登录。
 
 ## 正式安装与登录（Windows）
 
