@@ -1,4 +1,4 @@
-"""Durable parent/worker mailbox. Relay never fabricates or launches a Codex child."""
+"""Durable parent/worker mailbox. Relay never fabricates or launches a child."""
 import json
 import time
 import uuid
@@ -26,6 +26,9 @@ def unpack(row):
 
 
 class BackendQueue:
+    def _reverse_help(self, run):
+        return self.parent_label == 'Antigravity' and run['agent'] == 'codex'
+
     @staticmethod
     def _ticket(db, key):
         row = db.execute(f'SELECT {COLUMNS} FROM backend_requests b WHERE b.id=?',(key,)).fetchone()
@@ -37,7 +40,7 @@ class BackendQueue:
         db.execute('''INSERT INTO backend_requests(id,run_id,turn,state,spec,checkpoint,input_packet,raw_answer,provider_id,created,updated)
             VALUES(?,?,?,'pending',?,?,?,?,?,?,?)''',(key,run['id'],packet.get('turn',1),dump(req),dump(h),dump(packet),answer,provider_id,t,t))
         db.execute("UPDATE runs SET state='waiting_backend',handoff=NULL,answer=?,provider_id=? WHERE id=?",(answer,provider_id,run['id']))
-        self._event(db,run['room'],run['id'],'backend_requested',f'等待 Codex 接单 · {key} · '+req['task'])
+        self._event(db,run['room'],run['id'],'backend_requested',f'等待 {self.parent_label} 接单 · {key} · '+req['task'])
 
     @staticmethod
     def _history(db, key, *, with_packets=False, with_answers=False):
@@ -63,11 +66,11 @@ class BackendQueue:
             now=b['state']=='pending'
             if now:
                 db.execute("UPDATE backend_requests SET state='claimed',owner=?,updated=? WHERE id=?",(owner,time.time(),key))
-                self._event(db,run['room'],run['id'],'backend_claimed','Codex 已接单，尚未登记子代理 · '+key)
+                self._event(db,run['room'],run['id'],'backend_claimed',f'{self.parent_label} 已接单，尚未登记子代理 · {key}')
             elif b['owner']!=owner or b['state'] not in ('claimed','assigned'):
                 raise ValueError(f"不能领取：{key} 当前为 {b['state']}，负责人 {b['owner']}")
             b=self._ticket(db,key)
-            return {**b,'claimed_now':now,'prompt':worker_prompt(room,run,b)}
+            return {**b,'claimed_now':now,'prompt':worker_prompt(room,run,b,reverse=self._reverse_help(run))}
 
     def release_backend_claim(self,key,owner):
         with self.connection(True) as db:
@@ -76,7 +79,7 @@ class BackendQueue:
             if b['state']!='claimed' or b['owner']!=owner:
                 raise ValueError('只能交回自己领取、尚未绑定子代理的请求。')
             db.execute("UPDATE backend_requests SET state='pending',owner=NULL,updated=? WHERE id=?",(time.time(),key))
-            r=self._one(db,'runs',b['run_id']); self._event(db,r['room'],r['id'],'backend_released','Codex 交回未派出的请求 · '+key)
+            r=self._one(db,'runs',b['run_id']); self._event(db,r['room'],r['id'],'backend_released',f'{self.parent_label} 交回未派出的请求 · {key}')
             return self._ticket(db,key)
 
     def attach_backend(self,key,owner,worker_id):
@@ -87,7 +90,9 @@ class BackendQueue:
             if b['state'] in ('assigned','resolved') and b['worker_id']==worker_id: return b
             if b['state']!='claimed': raise ValueError('无法绑定子代理，当前为 '+b['state'])
             db.execute("UPDATE backend_requests SET state='assigned',worker_id=?,updated=? WHERE id=?",(worker_id,time.time(),key))
-            run=self._one(db,'runs',b['run_id']); self._event(db,run['room'],run['id'],'backend_assigned',f'已派后端子代理 · {worker_id} · {key}')
+            run=self._one(db,'runs',b['run_id'])
+            worker = 'Gemini 协作者' if self._reverse_help(run) else '后端子代理'
+            self._event(db,run['room'],run['id'],'backend_assigned',f'已派{worker} · {worker_id} · {key}')
             return self._ticket(db,key)
 
     def complete_backend(self,key,owner,receipt,verification=()):
@@ -102,5 +107,6 @@ class BackendQueue:
             if run['state']!='waiting_backend': raise ValueError('原工单不在等待后端。')
             db.execute("UPDATE backend_requests SET state='resolved',receipt=?,updated=? WHERE id=?",(dump(value),time.time(),key))
             db.execute("UPDATE runs SET state='queued' WHERE id=?",(run['id'],))
-            self._event(db,run['room'],run['id'],'backend_resolved',f'后端回执已送达，原工单重新排队 · {key}')
+            sender = 'Gemini 协助' if self._reverse_help(run) else '后端'
+            self._event(db,run['room'],run['id'],'backend_resolved',f'{sender}回执已送达，原工单重新排队 · {key}')
             return self._ticket(db,key)

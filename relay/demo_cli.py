@@ -15,7 +15,11 @@ if __name__ == "__main__":
         raw = json.loads(raw)["message"]["content"]
     packet = json.loads(raw.split("交接包：\n", 1)[1])
     upstream = packet["upstream"]
-    emit({"type": "system", "subtype": "init"} if agent == "claude" else {"event": "init"})
+    if agent == "codex":
+        emit({"type": "thread.started", "thread_id": "demo-codex"})
+        emit({"type": "turn.started"})
+    else:
+        emit({"type": "system", "subtype": "init"} if agent == "claude" else {"event": "init"})
     time.sleep(.7)
     if agent == 'antigravity' and packet['task'].startswith('[demo:backend]'):
         history=packet.get('backend_history',[])
@@ -35,4 +39,8 @@ if __name__ == "__main__":
         answer.setdefault("evidence", []).extend("留言 #" + str(n["id"]) + " · " + n["body"] for n in packet["notes"])
     time.sleep(.35)
     reply = json.dumps(answer, ensure_ascii=False)
-    emit({"type":"result", "subtype":"success", "is_error":False, "session_id":"demo-claude", "result":reply} if agent == "claude" else {"event":"result", "result":{"status":"SUCCESS", "conversation_id":"demo-agy", "response":reply}})
+    if agent == "codex":
+        emit({"type": "item.completed", "item": {"id": "answer", "type": "agent_message", "text": reply}})
+        emit({"type": "turn.completed"})
+    else:
+        emit({"type":"result", "subtype":"success", "is_error":False, "session_id":"demo-claude", "result":reply} if agent == "claude" else {"event":"result", "result":{"status":"SUCCESS", "conversation_id":"demo-agy", "response":reply}})

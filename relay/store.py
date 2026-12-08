@@ -16,7 +16,9 @@ from . import contract
 from .backend import BackendQueue, OPEN, SCHEMA as BACKEND_SCHEMA
 from .contract import InvalidBackendRequest, dump, handoff, text
 
+# AGENTS is the public forward MCP roster (including its doctor report).
 AGENTS = ("claude", "antigravity")
+PROVIDERS = (*AGENTS, "codex")
 TERMINAL = {"done", "failed", "blocked", "cancelled", "interrupted"}
 JSON_COLS = {"parents", "refs", "packet", "handoff"}
 
@@ -31,6 +33,7 @@ CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, room TEXT NOT NULL REFERENC
 CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, room TEXT NOT NULL REFERENCES rooms(id), recipient TEXT NOT NULL, body TEXT NOT NULL, created REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, room TEXT NOT NULL REFERENCES rooms(id), run TEXT REFERENCES runs(id), kind TEXT NOT NULL, message TEXT NOT NULL, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS run_deadlines(run_id TEXT PRIMARY KEY REFERENCES runs(id), seconds INTEGER NOT NULL CHECK(seconds >= 0));
+CREATE TABLE IF NOT EXISTS run_codex_sandboxes(run_id TEXT PRIMARY KEY REFERENCES runs(id), requested TEXT NOT NULL CHECK(requested IN ('read-only','workspace-write')));
 CREATE TABLE IF NOT EXISTS run_models(run_id TEXT PRIMARY KEY REFERENCES runs(id), requested TEXT, effort TEXT, reported TEXT);
 CREATE TABLE IF NOT EXISTS feedback_items(
  id TEXT PRIMARY KEY, origin_run_id TEXT NOT NULL REFERENCES runs(id), body TEXT NOT NULL, created REAL NOT NULL);
@@ -50,7 +53,8 @@ CREATE INDEX IF NOT EXISTS room_notes ON notes(room,id);
 
 
 class Store(Tracking, BackendQueue):
-    def __init__(self, folder):
+    def __init__(self, folder, *, parent_label="Codex"):
+        self.parent_label = parent_label
         self.folder = Path(folder).resolve()
         self.folder.mkdir(parents=True, exist_ok=True)
         self.path = self.folder / "relay.sqlite3"
@@ -98,18 +102,24 @@ class Store(Tracking, BackendQueue):
             db.execute("INSERT INTO rooms VALUES(?,?,?,?,?)", (rid, text(goal,"goal"), str(wd.resolve()), brief, time.time()))
             if panel_session:
                 db.execute("INSERT INTO panel_bindings VALUES (?,?) ON CONFLICT(session) DO UPDATE SET room=excluded.room", (panel_session, rid))
-            self._event(db, rid, None, "room", "Codex 建立了任务室")
+            self._event(db, rid, None, "room", f"{self.parent_label} 建立了任务室")
             return self._one(db, "rooms", rid)
 
     def rooms(self):
         with self.connection() as db:
             return [dict(r) for r in db.execute("SELECT * FROM rooms ORDER BY created DESC")]
 
-    def dispatch(self, room, agent, task, after=(), refs=(), assignment=None, *, model=None, effort=None, feedback_ids=(), timeout_seconds=None, wake_thread=None):
+    def dispatch(self, room, agent, task, after=(), refs=(), assignment=None, *, model=None, effort=None, feedback_ids=(), timeout_seconds=None, wake_thread=None, codex_sandbox=None):
         if timeout_seconds is not None and (type(timeout_seconds) is not int or timeout_seconds < 0):
             raise ValueError("timeout_seconds 必须是非负整数；0 表示不限时")
-        if agent not in AGENTS:
-            raise ValueError("agent 必须为 claude 或 antigravity")
+        if agent not in PROVIDERS:
+            raise ValueError("未知的执行者：" + str(agent))
+        if agent == "codex" and timeout_seconds:
+            raise ValueError("Codex 工单不限时；timeout_seconds 只能为 0 或不传")
+        if codex_sandbox is not None:
+            if agent != "codex":
+                raise ValueError("codex_sandbox is only for Codex runs")
+            contract.checked_codex_sandbox(codex_sandbox)
         parents = list(dict.fromkeys(after))
         key = "run_" + uuid.uuid4().hex[:12]
         with self.connection(True) as db:
@@ -119,6 +129,8 @@ class Store(Tracking, BackendQueue):
                     raise ValueError("只能引用同一任务室里的运行")
             db.execute("INSERT INTO runs(id,room,agent,task,parents,refs,state,created) VALUES(?,?,?,?,?,?,?,?)", (key, room, agent, text(task,"task"), dump(parents), dump(list(refs)), "queued", time.time()))
             db.execute("INSERT INTO run_models(run_id,requested,effort) VALUES(?,?,?)",(key, text(model,"model") if model is not None else None,effort))
+            if codex_sandbox is not None:
+                db.execute("INSERT INTO run_codex_sandboxes VALUES(?,?)", (key, codex_sandbox))
             if wake_thread:
                 db.execute("INSERT INTO wake_targets VALUES (?,?)",(key,wake_thread))
             if timeout_seconds is not None:
@@ -131,12 +143,12 @@ class Store(Tracking, BackendQueue):
         return {"id": key, "room": room, "agent": agent, "state": "queued", "parents": parents, "transcript_path":str(self._transcript_path(key)), "requested_model":model, "reasoning_effort":effort, "reported_model":None,"liaison":None}
 
     def note(self, room, recipient, body):
-        if recipient not in (*AGENTS, "all"):
-            raise ValueError("recipient 必须为 all、claude 或 antigravity")
+        if recipient not in (*PROVIDERS, "all"):
+            raise ValueError("未知的留言对象：" + str(recipient))
         with self.connection(True) as db:
             self._one(db, "rooms", room)
             n = db.execute("INSERT INTO notes(room,recipient,body,created) VALUES(?,?,?,?)", (room, recipient, text(body,"body"), time.time())).lastrowid
-            self._event(db, room, None, "note", f"Codex → {recipient} · 留言 #{n}")
+            self._event(db, room, None, "note", f"{self.parent_label} → {recipient} · 留言 #{n}")
             return {"note_id": n, "recipient": recipient, "delivery": "next_matching_run_start"}
 
     # One immutable message, one row per destination. A forward never rewrites pipe/response evidence.
@@ -292,7 +304,7 @@ class Store(Tracking, BackendQueue):
             notes = [dict(n) for n in db.execute("SELECT id,recipient,body,created FROM notes WHERE room=? ORDER BY id DESC LIMIT 24", (room,))]
             return {"room": info, "runs": runs, "events": events, "notes": notes}
 
-    def claim(self, agent, *, default_timeout=0):
+    def claim(self, agent, *, default_timeout=0, codex_sandbox="read-only"):
         # Caller holds this provider's OS lane lock. Take notes AND upstream results at start, not at enqueue.
         with self.connection(True) as db:
             for row in db.execute("SELECT * FROM runs WHERE state='queued' AND agent=? ORDER BY created", (agent,)).fetchall():
@@ -311,7 +323,16 @@ class Store(Tracking, BackendQueue):
                 history = self._resume_context(self._history(db,r['id']))
                 packet.update(run_id=r['id'], turn=1+len(history), assignment=json.loads(spec[0]) if spec else {})
                 deadline = db.execute('SELECT seconds FROM run_deadlines WHERE run_id=?',(r['id'],)).fetchone()
-                packet['turn_timeout_seconds'] = deadline[0] if deadline is not None else default_timeout
+                packet['turn_timeout_seconds'] = deadline[0] if deadline is not None else (0 if agent == "codex" else default_timeout)
+                if agent == "codex":
+                    cap = contract.checked_codex_sandbox(codex_sandbox)
+                    row = db.execute('SELECT requested FROM run_codex_sandboxes WHERE run_id=?', (r['id'],)).fetchone()
+                    requested = row[0] if row else "read-only"
+                    # A resumed read-only turn cannot gain write access just because a new host claimed it.
+                    previous = (r['packet'] or {}).get('codex_sandbox', requested)
+                    effective = 'read-only' if 'read-only' in (cap, requested, previous) else 'workspace-write'
+                    packet.update(requested_codex_sandbox=requested, codex_sandbox=effective,
+                                  parent_help_enabled=self._reverse_help(r))
                 packet['turn_started_at'] = time.time()
                 packet['feedback'] = self._pack_feedback(db, r['id'], packet['turn'])
                 options = db.execute('SELECT requested,effort FROM run_models WHERE run_id=?',(r['id'],)).fetchone()
@@ -340,8 +361,13 @@ class Store(Tracking, BackendQueue):
         if state == 'done':
             try:
                 receipt = handoff(answer)
-                if 'backend_request' in receipt and r['agent'] != 'antigravity':
-                    raise InvalidBackendRequest('此后端回传入口属于 Antigravity 工单。')
+                if 'backend_request' in receipt:
+                    if self._reverse_help(r):
+                        prior = r['packet'].get('backend_history', [])
+                        if any(h['request'] == receipt['backend_request'] for h in prior):
+                            raise InvalidBackendRequest('Gemini 已提交相同请求的回执；请核对 backend_history 中的交付。')
+                    elif self.parent_label == 'Antigravity' or r['agent'] != 'antigravity':
+                        raise InvalidBackendRequest('此后端回传入口不属于当前工单。')
                 self._record_feedback_responses(db, r, receipt)
                 if 'backend_request' in receipt:
                     self._pause(db,r,receipt,answer,provider_id); return
@@ -369,12 +395,12 @@ class Store(Tracking, BackendQueue):
             if r['state']=='waiting_backend':
                 workers = [t['worker_id'] for t in self._history(db,key) if t['state']=='assigned']
                 db.execute("UPDATE backend_requests SET state='cancelled',updated=? WHERE run_id=? AND state IN ('pending','claimed','assigned')",(time.time(),key))
-                self._event(db,r['room'],key,'backend_cancelled','取消后端请求；已派出的子代理由父 Codex 收尾。')
+                self._event(db,r['room'],key,'backend_cancelled',f'取消协助请求；已派出的子代理由父 {self.parent_label} 收尾。' if self._reverse_help(r) else '取消后端请求；已派出的子代理由父 Codex 收尾。')
             if r["state"] in ("queued", "waiting_backend"):
                 self._finish(db, r, "cancelled")
             elif r["state"] == "running":
                 db.execute("UPDATE runs SET state='cancelling' WHERE id=?", (key,))
-                self._event(db, r["room"], key, "cancelling", "Codex 请求停止")
+                self._event(db, r["room"], key, "cancelling", f"{self.parent_label} 请求停止")
             return {"id": key, "state": self._one(db, "runs", key)["state"], "workers_to_stop": workers}
 
     def recover(self, agent):

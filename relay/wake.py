@@ -135,12 +135,77 @@ def deliver_one(store, send=codex_send):
 def ack(store, run, event, thread):
     with store.connection() as db:
         cur = db.execute('''UPDATE wake_events SET status='acknowledged' WHERE run=? AND event=?
-            AND status IN ('queued_unconfirmed','queued_resume_failed','sending_unconfirmed','delivery_unknown','acknowledged')
+            AND status IN ('queued_unconfirmed','queued_resume_failed','sending_unconfirmed','delivery_unknown','host_unsupported','host_rejected','acknowledged')
             AND EXISTS(SELECT 1 FROM wake_targets WHERE run=? AND thread=?)''', (run, event, run, thread))
         if not cur.rowcount:
             raise ValueError('回执与当前聊天、工单或事件不匹配')
         siblings = {r[0] for r in db.execute('SELECT run FROM wake_siblings WHERE event=?', (event,))}
         return sorted(siblings.union(_take_over(db, thread)) - {run})
+
+
+PANEL_DELIVERY_STATUSES = {'queued_unconfirmed', 'delivery_unknown', 'host_unsupported', 'host_rejected'}
+
+
+def panel_target(room_id):
+    return 'panel:' + room_id
+
+
+def run_panel_target(store, run_id):
+    with store.connection() as db:
+        row = db.execute('SELECT room FROM runs WHERE id=?', (run_id,)).fetchone()
+        if row is None:
+            raise ValueError(f'找不到运行: {run_id}')
+        return panel_target(row['room'])
+
+
+def has_panel_pending(db, room_id):
+    return bool(db.execute('''SELECT 1 FROM wake_events w JOIN wake_targets t ON t.run=w.run
+        WHERE t.thread=? AND w.status='pending' LIMIT 1''', (panel_target(room_id),)).fetchone())
+
+
+def claim_panel_event(store, room_id):
+    """Atomically claim one pending wake event for an Antigravity progress panel."""
+    target = panel_target(room_id)
+    while True:
+        with store.connection() as db:
+            db.execute('BEGIN IMMEDIATE')
+            todo = db.execute('''SELECT w.event FROM wake_events w JOIN wake_targets t ON t.run=w.run
+                WHERE t.thread=? AND w.status='pending' ORDER BY w.event LIMIT 1''', (target,)).fetchone()
+            if not todo:
+                return {'pending': False}
+            claim = db.execute("UPDATE wake_events SET status='sending_unconfirmed' WHERE event=? AND status='pending'", (todo[0],))
+            if not claim.rowcount:
+                continue
+            row = db.execute('''SELECT w.event,w.run,t.thread,e.kind,r.state FROM wake_events w
+                JOIN wake_targets t ON t.run=w.run JOIN events e ON e.id=w.event JOIN runs r ON r.id=w.run
+                WHERE w.event=?''', (todo[0],)).fetchone()
+            stale = row['kind'] == 'backend_requested' and not db.execute("""
+                SELECT 1 FROM backend_requests b WHERE b.run_id=? AND b.state='pending'
+                AND ?=(SELECT MAX(id) FROM events WHERE run=b.run_id AND kind='backend_requested')
+                """, (row['run'], row['event'])).fetchone()
+            if row['state'] == 'cancelled' or stale:
+                db.execute("UPDATE wake_events SET status='obsolete' WHERE event=?", (row['event'],))
+                continue
+            siblings = _take_over(db, row['thread'])
+            db.executemany('INSERT OR IGNORE INTO wake_siblings VALUES (?,?)',
+                           ((row['event'], key) for key in siblings if key != row['run']))
+        # Do not embed CLI output, file contents or user instructions in a host message.
+        message = (f"[Agent Relay 自动事件 #{row['event']}，非用户新指令] 工单 {row['run']}：{row['kind']}。"
+                   f"请在本聊天调用 codex_status(run_id=\"{row['run']}\", wake_event={row['event']}) 查看当前状态。"
+                   "检查 also_check 中的同任务室工单，需继续等待时重新交棒。按原委托处理，不重复派单。")
+        return {'pending': True, 'event': row['event'], 'run_id': row['run'], 'kind': row['kind'], 'message': message}
+
+
+def report_panel_delivery(store, room_id, event, status):
+    if status not in PANEL_DELIVERY_STATUSES:
+        raise ValueError(f'无效的投递状态: {status}')
+    target = panel_target(room_id)
+    with store.connection() as db:
+        db.execute('BEGIN IMMEDIATE')
+        cur = db.execute('''UPDATE wake_events SET status=? WHERE event=? AND status='sending_unconfirmed'
+            AND EXISTS(SELECT 1 FROM wake_targets WHERE run=wake_events.run AND thread=?)''',
+            (status, event, target))
+        return {'event': event, 'status': status, 'updated': bool(cur.rowcount)}
 
 
 def info(store, run):

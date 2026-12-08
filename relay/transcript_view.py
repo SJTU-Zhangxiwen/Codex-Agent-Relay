@@ -14,7 +14,7 @@ _RUN_STATES = {"queued": "排队中", "running": "运行中", "cancelling": "取
                "done": "已完成", "failed": "失败", "blocked": "阻塞", "cancelled": "已取消", "interrupted": "已中断"}
 _BACKEND_STATES = {"pending": "待认领", "claimed": "已认领", "assigned": "已派后端子代理", "attached": "已派后端子代理",
                    "resolved": "已解决", "completed": "已完成", "done": "已完成", "cancelled": "已取消", "failed": "失败"}
-_AGENTS = {"antigravity": "Antigravity", "claude": "Claude Code"}
+_AGENTS = {"antigravity": "Antigravity", "claude": "Claude Code", "codex": "Codex CLI"}
 _EVENT_KINDS = {"activity": "工具进度", "model": "模型事件", "state": "状态变化", "status": "状态变化", "error": "错误事件"}
 _KNOWN_RUN = {"id", "state", "agent", "turn", "requested_model", "reported_model", "reasoning_effort", "provider_id",
               "liaison", "room", "room_id", "workspace", "after", "created", "started", "ended", "error_code",

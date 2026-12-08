@@ -497,7 +497,10 @@
 
     <div class="banner" id="banner" role="alert">
       <span id="banner-text"></span>
-      <button type="button" class="btn hidden" id="reconnect-btn">重新连接</button>
+      <div class="controls">
+        <button type="button" class="btn hidden" id="manual-wake-btn">唤醒对话</button>
+        <button type="button" class="btn hidden" id="reconnect-btn">重新连接</button>
+      </div>
     </div>
 
     <section class="room-card hidden" id="room-card">
@@ -551,7 +554,7 @@
 
       var AGENT_LABELS = {
         antigravity: "Antigravity",
-        claude: "Claude Code"
+        claude: "Claude Code", codex: "Codex CLI"
       };
 
       var els = {
@@ -563,6 +566,7 @@
         refreshBtn: document.getElementById("refresh-btn"),
         banner: document.getElementById("banner"),
         bannerText: document.getElementById("banner-text"),
+        manualWakeBtn: document.getElementById("manual-wake-btn"),
         reconnectBtn: document.getElementById("reconnect-btn"),
         roomCard: document.getElementById("room-card"),
         roomIdText: document.getElementById("room-id-text"),
@@ -599,6 +603,9 @@
         pollTimer: null,
         probeTimer: null,
         inputFetchTimer: null,
+        hostCapabilities: {},
+        wakeInFlight: false,
+        pendingManualWake: null,
         lastReportedSize: { width: 0, height: 0 }
       };
 
@@ -674,11 +681,12 @@
         els.statusText.textContent = text;
       }
 
-      function showBanner(kind, message, showReconnect) {
+      function showBanner(kind, message, showReconnect, showManualWake) {
         if (!message) {
           els.banner.className = "banner";
           els.bannerText.textContent = "";
           els.reconnectBtn.classList.add("hidden");
+          els.manualWakeBtn.classList.add("hidden");
           return;
         }
         els.banner.className = "banner visible " + (kind || "error");
@@ -687,6 +695,11 @@
           els.reconnectBtn.classList.remove("hidden");
         } else {
           els.reconnectBtn.classList.add("hidden");
+        }
+        if (showManualWake) {
+          els.manualWakeBtn.classList.remove("hidden");
+        } else {
+          els.manualWakeBtn.classList.add("hidden");
         }
       }
 
@@ -895,6 +908,7 @@
           room_id: roomId,
           goal: typeof candidate.goal === "string" ? candidate.goal : "",
           bound: bound && Boolean(roomId),
+          wake_pending: Boolean(candidate.wake_pending),
           runs: runs.map(function (r) {
             var item = r && typeof r === "object" ? r : {};
             return {
@@ -938,7 +952,8 @@
           setStatus("warn", "已暂停轮询", false);
           return;
         }
-        setStatus("live", "实时 · 2s", true);
+        var wakeTag = (state.hostCapabilities && state.hostCapabilities.message) ? " · 唤醒就绪" : " · 仅手动查单";
+        setStatus("live", "实时 · 2s" + wakeTag, true);
       }
 
       function updateControls() {
@@ -1182,7 +1197,11 @@
 
         hideNotice();
 
-        var digest = JSON.stringify(snapshot);
+        var digest = JSON.stringify({
+          room_id: snapshot.room_id,
+          goal: snapshot.goal,
+          runs: snapshot.runs
+        });
         if (digest === state.snapshotDigest) {
           refreshRelativeTimestampsInPlace();
           updateControls();
@@ -1220,10 +1239,98 @@
         }, POLL_INTERVAL_MS);
       }
 
+      function extractJsonToolResult(payload) {
+        if (!payload || typeof payload !== "object") {
+          return null;
+        }
+        if (payload.structuredContent && typeof payload.structuredContent === "object") {
+          return payload.structuredContent;
+        }
+        if (Array.isArray(payload.content)) {
+          for (var i = 0; i < payload.content.length; i++) {
+            var block = payload.content[i];
+            if (block && block.type === "text" && typeof block.text === "string") {
+              var txt = block.text.trim();
+              if (txt.charAt(0) === "{") {
+                try {
+                  return JSON.parse(txt);
+                } catch (_e) {
+                  // ignore non-JSON text
+                }
+              }
+            }
+          }
+        }
+        return null;
+      }
+
+      function reportPanelWake(roomId, eventId, status) {
+        if (!roomId || eventId === undefined || eventId === null || state.destroyed) {
+          return Promise.resolve();
+        }
+        return sendRequest("tools/call", {
+          name: "panel_report_wake",
+          arguments: { room_id: roomId, event: eventId, status: status }
+        }, CALL_TIMEOUT_MS).catch(function () {});
+      }
+
+      function sendWakeToHost(roomId, claimed) {
+        return sendRequest("ui/message", {
+          role: "user",
+          content: [{ type: "text", text: claimed.message }]
+        }, CALL_TIMEOUT_MS).then(function (res) {
+          if (res && res.isError) {
+            state.pendingManualWake = { roomId: roomId, claimed: claimed };
+            showBanner("warn", "宿主拒绝自动唤醒消息（事件 #" + claimed.event + "），可点击右侧按钮手动唤醒。", false, true);
+            return reportPanelWake(roomId, claimed.event, "host_rejected");
+          }
+          state.pendingManualWake = null;
+          showBanner("", "", false, false);
+          return reportPanelWake(roomId, claimed.event, "queued_unconfirmed");
+        }).catch(function (err) {
+          var msg = err && err.message ? err.message : String(err);
+          state.pendingManualWake = { roomId: roomId, claimed: claimed };
+          showBanner("warn", "自动唤醒失败（" + msg + "），可点击右侧按钮手动唤醒。", false, true);
+          return reportPanelWake(roomId, claimed.event, "host_rejected");
+        });
+      }
+
+      function deliverPendingWake(roomId) {
+        if (!roomId || state.wakeInFlight || !state.initialized || state.destroyed || document.hidden) {
+          return;
+        }
+        state.wakeInFlight = true;
+        sendRequest("tools/call", {
+          name: "panel_claim_wake",
+          arguments: { room_id: roomId }
+        }, CALL_TIMEOUT_MS).then(function (result) {
+          if (state.destroyed || extractToolError(result)) {
+            return;
+          }
+          var claimed = extractJsonToolResult(result);
+          if (!claimed || !claimed.pending || !nonEmptyString(claimed.message)) {
+            return;
+          }
+          var canMessage = Boolean(state.hostCapabilities && state.hostCapabilities.message);
+          if (!canMessage) {
+            state.pendingManualWake = { roomId: roomId, claimed: claimed };
+            showBanner("warn", "当前宿主未声明面板发消息能力（事件 #" + claimed.event + "），可点击按钮尝试或手动在聊天中查单。", false, true);
+            return reportPanelWake(roomId, claimed.event, "host_unsupported");
+          }
+          return sendWakeToHost(roomId, claimed);
+        }).catch(function () {
+          // Ignore transient claim errors; next poll will retry if still pending.
+        }).finally(function () {
+          state.wakeInFlight = false;
+        });
+      }
+
       function applySnapshot(snapshot, source) {
         state.snapshot = snapshot;
         state.lastSyncAt = Date.now();
-        showBanner("", "", false);
+        if (!state.pendingManualWake) {
+          showBanner("", "", false, false);
+        }
 
         if (!snapshot.bound || !snapshot.room_id) {
           if (state.boundRoomId !== null) {
@@ -1242,6 +1349,9 @@
           state.boundRoomId = snapshot.room_id;
         }
         renderBoundSnapshot(snapshot);
+        if (snapshot.wake_pending) {
+          deliverPendingWake(snapshot.room_id);
+        }
         if (source !== "poll-pending") {
           scheduleNextPoll();
         }
@@ -1497,6 +1607,9 @@
           }
           state.initializing = false;
           state.initialized = true;
+          state.hostCapabilities = (result && result.hostCapabilities && typeof result.hostCapabilities === "object")
+            ? result.hostCapabilities
+            : {};
           if (result && result.hostContext) {
             applyHostContext(result.hostContext);
           }
@@ -1506,6 +1619,9 @@
           reportSize();
 
           if (state.snapshot) {
+            if (state.snapshot.wake_pending && state.snapshot.room_id) {
+              deliverPendingWake(state.snapshot.room_id);
+            }
             scheduleNextPoll();
           } else if (state.boundRoomId) {
             fetchSnapshot({ roomId: state.boundRoomId, force: true });
@@ -1591,6 +1707,17 @@
 
       els.reconnectBtn.addEventListener("click", function () {
         initialize();
+      });
+
+      els.manualWakeBtn.addEventListener("click", function () {
+        if (!state.pendingManualWake || state.wakeInFlight) {
+          return;
+        }
+        state.wakeInFlight = true;
+        var item = state.pendingManualWake;
+        sendWakeToHost(item.roomId, item.claimed).finally(function () {
+          state.wakeInFlight = false;
+        });
       });
 
       if (typeof ResizeObserver !== "undefined") {

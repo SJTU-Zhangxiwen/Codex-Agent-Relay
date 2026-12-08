@@ -4,6 +4,20 @@
 
 在一个 Codex 聊天里给 Claude Code（`claude`）和 Gemini（`agy`）分派任务，直接看进度、收回执，不用来回切终端。Agent Relay 是运行在本机的 MCP 服务和 Codex 插件。
 
+## 在 Antigravity Desktop 里让 Codex 干活
+
+打开项目，直接说 **“让 Codex 修一下这个问题，跑完测试告诉我。”** `relay-codex` 技能会带上当前项目和必要背景派单，并收回答复。想看进度就问「Codex 做到哪了？」；日常使用不需要终端或工单号。
+
+首次安装：先登录本机 Codex CLI，确认终端能启动 `agy`，然后在此仓库运行：
+
+```sh
+uv run --locked python install_antigravity_codex.py --sandbox workspace-write
+```
+
+找不到 Codex 时，加 `--codex` 指定原生程序的绝对路径。安装后刷新 MCP 连接。去掉 `--sandbox workspace-write` 可把整个服务设为只读；即使允许写入，也只有明确派为修改的工单才会获得项目写权限。项目来自宿主报告的目录或本次聊天明确传入的路径，不再固定为安装目录。
+
+两个方向共用房间、并行工单、反馈、交接单、实录和进度面板，但账本分开。`codex_wait` 一次等原单，不让模型反复查。若希望后台任务在需要接手时自动叫回当前 Antigravity 聊天，可先打开右侧「代理进展」侧栏（`open_progress_panel(room_id)`），派单时传 `wake_on_attention=true`，并在结束本轮前最后调用 `codex_park(run_id)`；侧栏保持打开且可见时，会自动认领一次事件并通过 `ui/message` 唤醒所属聊天（收到后用 `codex_status(run_id, wake_event=N)` 确认回执）。重连后仍能查已交付的结果；运行中若被服务重启打断，会标明中断，不会偷偷重派。侧栏关闭或切后台时会暂停唤醒投递。
+
 ## 在当前任务右侧看进展
 
 重新连接 MCP 后，在当前聊天的右侧内容面板打开「代理进展」。创建房间时会绑定到该聊天；要查看已有工单，可让 Codex 调用 `open_progress_panel(room_id)` 选择所属房间。面板可见时约每两秒读取本机账本，无需打开浏览器、启动网页服务或派模型刷新。同一项目的不同聊天独立显示。这是任务侧栏标签，不是内置子智能体列表。

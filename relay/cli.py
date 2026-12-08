@@ -1,4 +1,4 @@
-"""Adapters for the two public CLI protocols. No shell; the context travels only over stdin."""
+"""Adapters for the public CLI protocols. No shell; the context travels only over stdin."""
 from __future__ import annotations
 
 import asyncio
@@ -12,7 +12,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .contract import BRIEFING, dump
+from .contract import BRIEFING, CODEX_BRIEFING, checked_codex_sandbox, dump
 
 
 class RunError(Exception):
@@ -21,11 +21,11 @@ class RunError(Exception):
         self.code = code
 
 
-LOGIN = {"claude": "在自己的终端运行 claude auth login，再重新派单。", "antigravity": "在自己的终端运行 agy，完成首次登录，再重新派单。"}
+LOGIN = {"codex": "在自己的终端运行 codex login，再重新派单。", "claude": "在自己的终端运行 claude auth login，再重新派单。", "antigravity": "在自己的终端运行 agy，完成首次登录，再重新派单。"}
 
 
 def executable(agent):
-    name = "claude" if agent == "claude" else "agy"
+    name = {"claude": "claude", "antigravity": "agy", "codex": "codex"}[agent]
     override = os.environ.get("RELAY_" + name.upper() + "_BIN")
     if override:
         p = Path(override).expanduser()
@@ -39,7 +39,7 @@ def executable(agent):
         paths = [shutil.which(name + ".exe"), home / f".local/bin/{name}.exe", local / f"Microsoft/WinGet/Links/{name}.exe"]
         if agent == "claude":
             paths.append(pkg / "bin/claude.exe")
-        else:
+        elif agent == "antigravity":
             paths.extend([local / "agy/bin/agy.exe", home / ".antigravity/antigravity-cli/bin/agy.exe", home / ".gemini/antigravity-cli/bin/agy.exe"])
         for p in paths:
             if p and Path(p).is_file():
@@ -73,12 +73,23 @@ def doctor(agent):
     return result
 
 
-def invocation(agent, packet, demo=False):
-    prompt = BRIEFING + dump(packet)
+def invocation(agent, packet, demo=False, *, codex_command=None):
+    prompt = (CODEX_BRIEFING if agent == "codex" else BRIEFING) + dump(packet)
     if demo:
         cmd = [sys.executable, "-B", "-u", str(Path(__file__).with_name("demo_cli.py")), agent]
+    elif agent == "codex" and codex_command is not None:
+        cmd = list(codex_command)
     else:
         cmd = executable(agent)
+    if agent == "codex":
+        # The lane capped this value when it committed the input packet.
+        sandbox = checked_codex_sandbox(packet.get("codex_sandbox", "read-only"))
+        cmd.extend(["-a", "never", "exec", "--json", "--ephemeral", "--skip-git-repo-check", "--sandbox", sandbox])
+        if model := packet.get("requested_model"):
+            cmd.extend(["--model", model])
+        if effort := packet.get("reasoning_effort"):
+            cmd.extend(["-c", "model_reasoning_effort=" + dump(effort)])
+        return cmd + ["-"], prompt.encode("utf-8")
     for flag,key in [("--model","requested_model"),("--effort","reasoning_effort")]:
         if packet.get(key): cmd.extend([flag,packet[key]])
     if agent == "claude":
@@ -86,7 +97,23 @@ def invocation(agent, packet, demo=False):
     return cmd + ["--input-format", "stream-json", "--output-format", "stream-json"], (dump({"event":"user", "message":{"content":prompt}}) + "\n").encode("utf-8")
 
 
-def child_env(agent, *, demo=False):
+def child_env(agent, *, demo=False, executable_path=None):
+    if agent == 'codex' and not demo:
+        # A worker launched by Antigravity is a standalone CLI, not a child
+        # turn of the Codex GUI. Never reuse the GUI's private IPC endpoint.
+        env = os.environ.copy()
+        for key in ('CODEX_WINDOWS_REGISTERED_CORE', 'CODEX_APP_TOOLS_PIPE_PATH', 'CODEX_SESSION_ID',
+                    'CODEX_THREAD_ID', 'CODEX_TOOL_CALL_ID', 'CODEX_INTERNAL_ORIGINATOR_OVERRIDE'):
+            env.pop(key, None)
+        # Match the official npm shim when launching its native binary directly.
+        if executable_path:
+            exe = Path(executable_path).resolve()
+            if exe.name.lower() in ('codex.exe','codex') and (exe.parent.parent/'codex-package.json').is_file():
+                for parent in exe.parents:
+                    if parent.name == 'codex' and parent.parent.name == '@openai' and (parent/'bin/codex.js').is_file():
+                        env.update(CODEX_MANAGED_PACKAGE_ROOT=str(parent), CODEX_MANAGED_BY_NPM='1')
+                        break
+        return env
     # Launch agy directly (stream-json needs intact pipes), not via a shell hook.
     proxy = os.environ.get("RELAY_AGY_PROXY") if agent == "antigravity" and not demo else None
     if not proxy:
@@ -121,6 +148,7 @@ class Events:
         self.agent, self.activity = agent, activity
         self.answer = self.session = self.error = None
         self.announced = set()
+        self.last_message = None
 
     def once(self, key, title):
         if key not in self.announced:
@@ -158,6 +186,8 @@ class Events:
                     self.error = obj.get("result") or obj.get("errors") or obj.get("subtype") or "CLI error"
                 else:
                     self.answer = obj.get("result")
+        elif self.agent == "codex":
+            self.codex_event(obj)
         else:
             t = obj.get("event")
             if t == "error":
@@ -186,6 +216,36 @@ class Events:
                 else:
                     self.answer = res.get("response")
 
+    def codex_event(self, obj):
+        if obj.get("visibility", "public") != "public" or obj.get("private"):
+            return
+        t = obj.get("type")
+        if t == "thread.started":
+            self.session = obj.get("thread_id")
+            self.model(obj.get("model"))
+            self.once("init", "Codex CLI 会话已建立")
+        elif t == "turn.started":
+            self.model(obj.get("model"))
+            self.activity("Codex 开始执行")
+        elif t in ("item.started", "item.completed"):
+            item = obj.get("item")
+            if not isinstance(item, dict) or item.get("visibility", "public") != "public" or item.get("private"):
+                return
+            kind = item.get("type")
+            if kind == "agent_message" and t == "item.completed" and item.get("phase") in (None, "commentary", "final_answer"):
+                message = item.get("text")
+                if isinstance(message, str) and message.strip():
+                    self.publish("public_text", message)
+                    if item.get("phase") in (None, "final_answer"):
+                        self.last_message = message
+            elif kind in ("command_execution", "file_change", "mcp_tool_call", "web_search", "collab_tool_call", "todo_list"):
+                self.once((item.get("id"), kind), "Codex · " + kind)
+        elif t == "turn.completed":
+            self.answer = self.last_message
+        elif t in ("turn.failed", "error"):
+            detail = obj.get("error") or obj.get("message")
+            self.error = (detail.get("message") if isinstance(detail, dict) else detail) or "Codex CLI error"
+
 
 def windows_job(pid):
     import win32api, win32job
@@ -202,12 +262,12 @@ def windows_job(pid):
         raise
 
 
-async def invoke(run, activity, stop_reason, *, demo=False, timeout=0, publish=None, on_drain=None):
+async def invoke(run, activity, stop_reason, *, demo=False, timeout=0, publish=None, on_drain=None, codex_command=None):
     agent, packet = run["agent"], run["packet"]
-    cmd, payload = invocation(agent, packet, demo)
+    cmd, payload = invocation(agent, packet, demo, codex_command=codex_command)
     options = {"creationflags":subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session":True}
     pipe = asyncio.subprocess.PIPE
-    proc = await asyncio.create_subprocess_exec(*cmd, cwd=packet["workspace"], env=child_env(agent, demo=demo), stdin=pipe, stdout=pipe, stderr=pipe, limit=16*1024*1024, **options)
+    proc = await asyncio.create_subprocess_exec(*cmd, cwd=packet["workspace"], env=child_env(agent, demo=demo, executable_path=cmd[0]), stdin=pipe, stdout=pipe, stderr=pipe, limit=16*1024*1024, **options)
     job, tasks = None, []
     events, tail, other = Events(agent, activity, publish), bytearray(), ""
 
@@ -229,6 +289,7 @@ async def invoke(run, activity, stop_reason, *, demo=False, timeout=0, publish=N
             try:
                 obj = json.loads(line)
             except (ValueError, UnicodeError):
+                if agent == "codex": continue  # Non-protocol output is not public progress.
                 other = line.decode("utf-8", "replace").strip()[:400]
             else:
                 events.feed(obj)

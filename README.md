@@ -4,6 +4,20 @@ English | [简体中文](./README.zh-CN.md)
 
 Give Claude Code (`claude`) and Gemini (`agy`) separate tasks from one Codex chat, then follow their progress and read their handoffs without opening another terminal. Agent Relay is a local MCP server and Codex plugin.
 
+## Ask Codex from Antigravity Desktop
+
+Open your project in Antigravity and say **“Have Codex fix this bug and run the tests.”** The installed `relay-codex` skill hands off the current project, tracks the original job, and returns the result. Ask “How is Codex doing?” to see progress; no terminal or job ID is needed in everyday use.
+
+One-time setup from this checkout, with `agy` on PATH and a signed-in native Codex CLI:
+
+```sh
+uv run --locked python install_antigravity_codex.py --sandbox workspace-write
+```
+
+If needed, add `--codex` with the native executable's absolute path. Refresh the MCP connection after installing. Omit `--sandbox workspace-write` for a strictly read-only installation. Even with edits enabled, each job starts read-only unless dispatched for edits. The host supplies the active project via MCP roots or an explicit path, not the server's launch directory.
+
+The reverse desk uses the same room, parallel job, feedback, receipt, transcript and progress-panel machinery as the forward desk, with a separate local ledger. `codex_wait` waits for one result without repeated model calls. For optional background wake-up in Antigravity Desktop, open the **代理进展** side panel with `open_progress_panel(room_id)`, dispatch with `wake_on_attention=true`, and call `codex_park(run_id)` as the last step before ending the turn; while the panel stays open and visible, it claims one attention event and sends a `ui/message` callback to resume the owning chat (acknowledge with `codex_status(run_id, wake_event=N)`). After a server restart, completed receipts remain accessible; interrupted work is recorded, not silently retried. Closing or hiding the side panel pauses wake delivery.
+
 ## Live progress in the current chat
 
 After reconnecting the MCP server, open **代理进展** in the chat’s right-side content tabs. Each chat shows its selected Relay room (opening a new room selects it). To select an existing room, ask Codex to call `open_progress_panel(room_id)`. While visible, the panel reads the local ledger every two seconds; no web server, external browser, model turn or liaison is needed to refresh. This is a thread tab, not an entry in the built-in Subagents list.

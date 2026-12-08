@@ -10,8 +10,9 @@ import threading
 import time
 
 from . import wake
+from .contract import checked_codex_sandbox
 from .cli import RunError, invoke
-from .store import AGENTS
+from .store import AGENTS, PROVIDERS
 
 
 _WAKE_DRAIN_LIMIT = 8
@@ -39,8 +40,22 @@ def lane_lock(path):
 
 
 class Scheduler:
-    def __init__(self, store, *, demo=False, timeout=0, gemini_workers=0, claude_workers=0):
-        self.capacity = {"antigravity": gemini_workers, "claude": claude_workers}
+    def __init__(self, store, *, demo=False, timeout=0, gemini_workers=0, claude_workers=0,
+                 agents=AGENTS, codex_workers=0, codex_command=None, codex_sandbox=None):
+        self.agents = tuple(dict.fromkeys(agents))
+        if not self.agents or any(agent not in PROVIDERS for agent in self.agents):
+            raise ValueError("agents must name one or more known Relay providers")
+        self.codex_command = None
+        self.codex_sandbox = None
+        if "codex" in self.agents:
+            self.codex_sandbox = checked_codex_sandbox(os.environ.get("RELAY_CODEX_SANDBOX", "read-only")
+                                                       if codex_sandbox is None else codex_sandbox)
+            if codex_command is not None:
+                if isinstance(codex_command, (str, bytes)) or not codex_command:
+                    raise ValueError("codex_command must be an argv sequence, starting with an executable")
+                self.codex_command = tuple(os.fspath(arg) for arg in codex_command)
+        limits = {"antigravity": gemini_workers, "claude": claude_workers, "codex": codex_workers}
+        self.capacity = {agent: limits[agent] for agent in self.agents}
         if any(type(n) is not int or n < 0 for n in self.capacity.values()):
             raise ValueError("worker counts must be nonnegative integers (0 = unlimited)")
         self.store, self.demo, self.timeout = store, demo, timeout
@@ -51,10 +66,10 @@ class Scheduler:
         self._drain_until = 0.0
 
     def start(self):
-        if not self.demo:
+        if not self.demo and any(agent in AGENTS for agent in self.agents):
             self._callback = threading.Thread(target=self._callbacks, name="relay-callback", daemon=True)
             self._callback.start()
-        for agent in AGENTS:
+        for agent in self.agents:
             t = threading.Thread(target=self._lane, args=(agent,), name="relay-"+agent, daemon=True)
             t.start()
             self.threads.append(t)
@@ -108,6 +123,7 @@ class Scheduler:
         # Only the lock owner claims; it must join every worker before releasing the lock.
         # Never claim ahead of a free slot: queued runs remain cancellable and can still take feedback.
         capacity = self.capacity[agent]
+        claim_options = {"codex_sandbox": self.codex_sandbox} if agent == "codex" else {}
         active = set()
         errors = queue.SimpleQueue()
 
@@ -124,7 +140,7 @@ class Scheduler:
                 if not errors.empty():
                     raise errors.get()
                 if not capacity or len(active) < capacity:
-                    run = self.store.claim(agent, default_timeout=self.timeout)
+                    run = self.store.claim(agent, default_timeout=self.timeout, **claim_options)
                     if run is not None:
                         worker = threading.Thread(target=execute, args=(run,),
                                                   name=f"relay-worker-{agent}-{run['id']}")
@@ -154,6 +170,7 @@ class Scheduler:
                 r, lambda msg: self.store.activity(r, msg), stopped,
                 demo=self.demo, timeout=r["packet"]["turn_timeout_seconds"],
                 publish=lambda kind,msg: self.store.activity(r, msg, kind),
+                codex_command=self.codex_command,
                 on_drain=record_drain if r["packet"].get("feedback") else None,
             ))
         except RunError as e:
