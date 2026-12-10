@@ -20,7 +20,7 @@ The reverse desk uses the same room, parallel job, feedback, receipt, transcript
 
 ## Live progress in the current chat
 
-After reconnecting the MCP server, open **代理进展** in the chat’s right-side content tabs. Each chat shows its selected Relay room (opening a new room selects it). To select an existing room, ask Codex to call `open_progress_panel(room_id)`. While visible, the panel reads the local ledger every two seconds; no web server, external browser, model turn or liaison is needed to refresh. This is a thread tab, not an entry in the built-in Subagents list.
+After reconnecting the MCP server, open **代理进展** in the chat’s right-side content tabs (Antigravity also exposes a left-sidebar `global` entry). Opening a room or calling `open_progress_panel(room_id)` focuses that room; reopening the panel without a bound room falls back to a global overview (**全部房间**) with a top room switcher so you can inspect any room in the local ledger. While visible, the panel reads the local ledger every two seconds; no web server, external browser, model turn or liaison is needed to refresh. Browsing global or other rooms is strictly read-only and never hijacks automatic wake-ups owned by another chat. This is a thread tab, not an entry in the built-in Subagents list.
 
 ## Optional: hand waiting back to Relay (experimental)
 

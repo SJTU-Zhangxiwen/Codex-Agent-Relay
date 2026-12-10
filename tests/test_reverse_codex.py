@@ -245,13 +245,16 @@ class ReverseCodex(unittest.IsolatedAsyncioTestCase):
             tools = (await session.list_tools()).tools
             panel, = [t for t in tools if t.name == 'open_progress_panel']
             entries = panel.meta['com.google.antigravity/ui']['entrypoints']
-            self.assertIn('aux_pane', [e['type'] for e in entries])
+            entry_types = {e['type'] for e in entries}
+            self.assertEqual(entry_types, {'aux_pane', 'global'})
             names = {t.name for t in tools}
             self.assertTrue({'codex_park', 'panel_claim_wake', 'panel_report_wake'} <= names, names)
             resource, = (await session.read_resource(panel.meta['ui']['resourceUri'])).contents
             self.assertIn('panel_snapshot', resource.text)
             self.assertIn('panel_claim_wake', resource.text)
             self.assertIn('ui/message', resource.text)
+            self.assertIn('room-select', resource.text)
+            self.assertIn('bind-wake-btn', resource.text)
 
     async def test_panel_wake_handoff_claim_and_ack(self):
         async with self.client() as session:
@@ -275,6 +278,13 @@ class ReverseCodex(unittest.IsolatedAsyncioTestCase):
                     if snap['wake_pending']:
                         break
                     await asyncio.sleep(.05)
+
+            # Re-opening the panel with {} shows the global overview without auto-claiming wakes globally.
+            reopened = await self.call(session, 'open_progress_panel')
+            self.assertEqual((reopened['scope'], reopened['bound'], reopened['wake_pending']), ('all', False, False))
+            room_entry, = [r for r in reopened['rooms'] if r['id'] == room]
+            self.assertTrue(room_entry['wake_pending'])
+            self.assertIn(a, [r['id'] for r in reopened['runs']])
 
             claimed = await self.call(session, 'panel_claim_wake', room_id=room)
             self.assertTrue(claimed['pending'])
